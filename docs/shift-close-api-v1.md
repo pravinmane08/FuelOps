@@ -9,7 +9,7 @@ reference, not a production shift lifecycle or authentication system.
 | Method | Path | Permission | Result |
 | --- | --- | --- | --- |
 | POST | /v1/stations/{station}/shifts/close | stock:write | 201 new close; 200 exact replay |
-| GET | /v1/stations/{station}/shifts/{shift_id | stock:read | 200 stored close; 404 absent |
+| GET | /v1/stations/{station}/shifts/{shift_id} | stock:read | 200 stored close; 404 absent |
 
 The closing request requires `Content-Type: application/json` and an
 `Idempotency-Key` header. Synthetic example:
