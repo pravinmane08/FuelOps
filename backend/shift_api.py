@@ -40,6 +40,18 @@ CREATE TRIGGER IF NOT EXISTS shift_close_no_delete
 BEFORE DELETE ON shift_close BEGIN
     SELECT RAISE(ABORT, 'shift closes are append-only');
 END;
+-- A DISPENSE reference identifies a shift. The close and movement writes
+-- share the same SQLite write lock, so this guard also covers races and
+-- direct database inserts. Receipts are not shift ledger movements.
+CREATE TRIGGER IF NOT EXISTS stock_movement_no_closed_shift
+BEFORE INSERT ON stock_movement
+WHEN NEW.kind = 'DISPENSE' AND EXISTS (
+    SELECT 1 FROM shift_close
+    WHERE tenant = NEW.tenant AND station = NEW.station
+      AND shift_id = NEW.reference
+) BEGIN
+    SELECT RAISE(ABORT, 'shift_already_closed');
+END;
 """
 
 
@@ -174,9 +186,9 @@ def application(stock_store):
             station = identifier(parts[2], "station")
             principal = environ.get("fuelops.principal")
             method = environ.get("REQUEST_METHOD", "")
-            if parts[4] == "close":
-                if method != "POST":
-                    raise ApiError(405, "method_not_allowed")
+            # "close" is also a valid shift ID for GET. Only POST selects
+            # the close command; GET always selects the stored shift resource.
+            if parts[4] == "close" and method == "POST":
                 authorize(principal, station, "stock:write")
                 result, created = shifts.close(
                     principal, station, read_payload(environ),
