@@ -66,15 +66,46 @@ class ShiftApiTests(unittest.TestCase):
         status, read = self.request("GET", "/v1/stations/station-1/shifts/shift-001", self.viewer)
         self.assertEqual((status, read), ("200 OK", result))
 
-    def test_replay_is_immutable_snapshot(self):
-        self.movement("RECEIPT", "100.000", "receipt-001")
+    def test_closed_shift_rejects_late_dispense_but_replays_prior_writes(self):
+        self.assertEqual(self.movement("RECEIPT", "100.000", "receipt-001")[0], "201 Created")
+        status, movement = self.movement("DISPENSE", "10.000", "dispense-001")
+        self.assertEqual(status, "201 Created")
         status, first = self.close()
         self.assertEqual(status, "201 Created")
-        self.movement("DISPENSE", "10.000", "dispense-001")
+        self.assertEqual(first["ledger_dispensed_litres"], "10.000")
         status, replay = self.close()
         self.assertEqual((status, replay), ("200 OK", first))
-        self.assertEqual(replay["ledger_dispensed_litres"], "0.000")
+        self.assertEqual(self.movement("DISPENSE", "10.000", "dispense-001"),
+                         ("200 OK", movement))
+        status, body = self.movement("DISPENSE", "1.000", "dispense-002")
+        self.assertEqual((status, body["error"]), ("409 Conflict", "shift_already_closed"))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM stock_movement").fetchone()[0], 2)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM shift_close").fetchone()[0], 1)
+
+    def test_closed_shift_guard_is_scoped_and_applies_to_direct_inserts(self):
+        self.close()
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "shift_already_closed"):
+            self.db.execute(
+                """INSERT INTO stock_movement
+                   (tenant, station, product, kind, quantity_milli, reference,
+                    idempotency_key, actor) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                ("tenant-a", "station-1", "petrol", "DISPENSE", 1000,
+                 "shift-001", "direct-001", "operator-1"),
+            )
+        # A receipt is not a shift ledger movement, and another tenant's
+        # shift with the same ID is independent.
+        self.assertEqual(self.movement("RECEIPT", "10.000", "receipt-001")[0], "201 Created")
+        other = Principal("tenant-b", "operator-2", "operator", frozenset(("station-1",)))
+        status, _ = self.request("POST", "/v1/stations/station-1/movements", other, {
+            "product": "diesel", "kind": "RECEIPT", "quantity_litres": "10.000",
+            "reference": "shift-001",
+        }, "receipt-001")
+        self.assertEqual(status, "201 Created")
+        status, _ = self.request("POST", "/v1/stations/station-1/movements", other, {
+            "product": "diesel", "kind": "DISPENSE", "quantity_litres": "1.000",
+            "reference": "shift-001",
+        }, "dispense-001")
+        self.assertEqual(status, "201 Created")
 
     def test_idempotency_conflict_and_unique_shift(self):
         self.close()
@@ -133,8 +164,16 @@ class ShiftApiTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT actor FROM shift_close").fetchone()[0], "operator-1")
 
     def test_routes_and_stock_api_composition(self):
+        # The command path and a valid shift ID may both be "close";
+        # dispatch by method so the stored resource remains readable.
         self.assertEqual(self.request("GET", "/v1/stations/station-1/shifts/close",
-                                      self.viewer)[0], "405 Method Not Allowed")
+                                      self.viewer)[0], "404 Not Found")
+        status, created = self.close(dict(self.payload, shift_id="close"))
+        self.assertEqual(status, "201 Created")
+        status, read = self.request("GET", "/v1/stations/station-1/shifts/close", self.viewer)
+        self.assertEqual((status, read), ("200 OK", created))
+        self.assertEqual(self.request("POST", "/v1/stations/station-1/shifts/other",
+                                      self.operator)[0], "405 Method Not Allowed")
         self.assertEqual(self.request("GET", "/v1/stations/station-1/shifts/missing",
                                       self.viewer)[0], "404 Not Found")
         status, body = self.request("GET", "/v1/stations/station-1/stock/diesel", self.viewer)
