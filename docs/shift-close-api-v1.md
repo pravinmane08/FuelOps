@@ -34,9 +34,15 @@ rounding expected cash half-up to the nearest paise. It returns:
 A variance is evidence for review, not an automatic correction or rejection.
 The close, ledger snapshot and actor/time are stored in one SQLite write
 transaction. Shift IDs and idempotency keys are scoped to tenant and station.
-An exact replay by the same actor returns the original snapshot, even if later
-movements exist. A changed payload/actor with the same key or a second close
-for the same shift returns 409. Database triggers reject updates and deletes.
+An exact replay by the same actor returns the original snapshot. A changed
+payload/actor with the same key or a second close for the same shift returns
+409. After close, a new `DISPENSE` with the same tenant, station and
+`reference=shift_id` returns 409 `shift_already_closed`, regardless of
+product. Exact replays of movements committed before close still return 200;
+`RECEIPT` movements are not shift ledger movements and remain allowed.
+Database triggers reject close updates/deletes and late dispense inserts.
+The `POST .../shifts/close` command is dispatched by method, so a stored
+shift whose ID is `close` remains readable through the GET route.
 
 The adapter requires the trusted `fuelops.principal` described in
 [stock API v1](stock-api-v1.md). Viewers can read closes; operators and
@@ -53,8 +59,8 @@ Use `shift_api.application(stock_api.StockStore(connection))` to compose
 shift and stock routes on one connection per worker. Tests use in-memory
 SQLite and synthetic identifiers only.
 
-Production work remains: prevent late movements against closed shifts,
-explicit shift open/approval/reopen lifecycle, trusted identity integration,
+Production work remains: explicit shift open/approval/reopen lifecycle,
+trusted identity integration,
 PostgreSQL migrations and concurrency tests, operational logging, security
 review and UAT. No production credentials, real station data, deployment or
 merge are part of this slice.
