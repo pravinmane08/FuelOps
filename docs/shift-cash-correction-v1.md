@@ -154,3 +154,27 @@ The disposable PostgreSQL test injects one server-side `40001` and proves the
 retried command creates exactly one correction and exact replay returns it.
 This is a bounded synthetic reference policy, not a production pool, retry
 budget, alerting, backpressure or ambiguous-commit recovery design.
+
+
+## Verified correction gateway composition (synthetic)
+
+`backend/postgres/correction_gateway.py` composes request telemetry outside
+verified identity and the two explicitly routed PostgreSQL correction paths.
+The injected `connection_scope()` is a trusted context-manager factory, not
+a pool or a request-selected DSN/schema. Route/method and verified
+station/permission checks run before acquisition; the adapter repeats
+authorization at its own boundary. The bounded JSON response is consumed
+and closed inside the lease, including on exceptions. The provider owns
+connection configuration, idle/read-committed state and release; it must
+supply a trusted fixed search path and must not derive database selection from
+request data. No fallback to SQLite or arbitrary streaming is supported.
+
+Driver-independent tests prove 401/403/404/405 and invalid identifiers do not
+acquire a lease, spoofed principals are ignored, the response is consumed
+before release, exceptions release the lease, and telemetry remains
+secret-safe. The disposable PostgreSQL test proves verified POST, exact
+replay, scoped GET, one stored fact and release of each connection; a denied
+request acquires none. This is a synthetic composition contract only.
+Production pool sizing, timeouts, backpressure, gateway/server configuration,
+operational audit retention, accounting/security review and UAT remain open.
+No production credentials, live data, deployment or merge are used.

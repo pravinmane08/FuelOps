@@ -122,28 +122,53 @@ class PostgresCorrectionStore:
             return self._result(row)
 
 
+def route_request(environ):
+    """Classify only the two correction routes before acquiring a connection.
+
+    The returned station is syntactically validated; authorization and any
+    shift ID validation remain the caller's responsibility.
+    """
+    parts = environ.get("PATH_INFO", "").strip("/").split("/")
+    if (len(parts) not in (5, 6) or parts[:2] != ["v1", "stations"]
+            or parts[3] != "shifts"):
+        raise ApiError(404, "not_found")
+    station = identifier(parts[2], "station")
+    method = environ.get("REQUEST_METHOD", "")
+    if len(parts) == 5 and parts[4] == "correct":
+        if method != "POST":
+            raise ApiError(405, "method_not_allowed")
+        return station, "correct", None, "shift:approve"
+    if len(parts) == 6 and parts[5] == "correction":
+        if method != "GET":
+            raise ApiError(405, "method_not_allowed")
+        return station, "correction", parts[4], "stock:read"
+    raise ApiError(404, "not_found")
+
+
+def error_response(start_response, exc):
+    statuses = {400: "400 Bad Request", 401: "401 Unauthorized",
+                403: "403 Forbidden", 404: "404 Not Found",
+                405: "405 Method Not Allowed", 409: "409 Conflict",
+                415: "415 Unsupported Media Type",
+                503: "503 Service Unavailable"}
+    return json_response(start_response, statuses[exc.status], {"error": exc.code})
+
+
 def application(connection):
     """WSGI adapter for only the PostgreSQL correction command/read routes.
 
-    This deliberately does not fall through to the SQLite application.
-    The hosting boundary must route these two paths explicitly and inject a
+    This deliberately does not fall through to the SQLite application. The
+    hosting boundary must route these two paths explicitly and inject a
     verified principal. It is not a production database or gateway setup.
     """
     store = PostgresCorrectionStore(connection)
 
     def app(environ, start_response):
         try:
-            parts = environ.get("PATH_INFO", "").strip("/").split("/")
-            if (len(parts) not in (5, 6) or parts[:2] != ["v1", "stations"]
-                    or parts[3] != "shifts"):
-                raise ApiError(404, "not_found")
-            station = identifier(parts[2], "station")
+            station, action, shift_id, permission = route_request(environ)
             principal = environ.get("fuelops.principal")
-            method = environ.get("REQUEST_METHOD", "")
-            if len(parts) == 5 and parts[4] == "correct":
-                if method != "POST":
-                    raise ApiError(405, "method_not_allowed")
-                authorize(principal, station, "shift:approve")
+            authorize(principal, station, permission)
+            if action == "correct":
                 result, created = store.correct(
                     principal, station, read_payload(environ),
                     environ.get("HTTP_IDEMPOTENCY_KEY"),
@@ -151,22 +176,12 @@ def application(connection):
                 return json_response(
                     start_response, "201 Created" if created else "200 OK", result,
                 )
-            if len(parts) == 6 and parts[5] == "correction":
-                if method != "GET":
-                    raise ApiError(405, "method_not_allowed")
-                authorize(principal, station, "stock:read")
-                shift_id = identifier(parts[4], "shift_id")
-                return json_response(
-                    start_response, "200 OK",
-                    store.get(principal.tenant, station, shift_id),
-                )
-            raise ApiError(404, "not_found")
+            shift_id = identifier(shift_id, "shift_id")
+            return json_response(
+                start_response, "200 OK",
+                store.get(principal.tenant, station, shift_id),
+            )
         except ApiError as exc:
-            statuses = {400: "400 Bad Request", 401: "401 Unauthorized",
-                        403: "403 Forbidden", 404: "404 Not Found",
-                        405: "405 Method Not Allowed", 409: "409 Conflict",
-                        415: "415 Unsupported Media Type",
-                        503: "503 Service Unavailable"}
-            return json_response(start_response, statuses[exc.status], {"error": exc.code})
+            return error_response(start_response, exc)
 
     return app
