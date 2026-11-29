@@ -2,6 +2,6 @@
 
 Synthetic reference slices for stock, shift lifecycle, identity boundaries and
 the read-only web and Expo mobile dashboards. See [the web dashboard guide](docs/web-dashboard-v1.md)
-[the Expo mobile guide](docs/expo-mobile-v1.md), [the PostgreSQL reference](docs/postgres-ledger-v1.md), and [specialist workstreams](agents/README.md).
+[the Expo mobile guide](docs/expo-mobile-v1.md), [the PostgreSQL reference](docs/postgres-ledger-v1.md), [the operational telemetry guide](docs/request-telemetry-v1.md), and [specialist workstreams](agents/README.md).
 
 No production data, credentials, deployment or merge is part of these slices.
