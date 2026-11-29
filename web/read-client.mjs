@@ -2,7 +2,8 @@
 // Authentication belongs to the trusted hosting boundary, never browser storage.
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const DECIMAL = /^-?(?:0|[1-9][0-9]{0,8})\.[0-9]{3}$/;
-const MONEY = /^-?(?:0|[1-9][0-9]{0,8})\\.[0-9]{2}$/;\nconst KINDS = new Set(["movements", "shifts"]);
+const MONEY = /^-?(?:0|[1-9][0-9]{0,8})\.[0-9]{2}$/;
+const KINDS = new Set(["movements", "shifts"]);
 const STATES = new Set(["OPEN", "CLOSED", "APPROVED"]);
 
 function fail(code) { throw new TypeError(code); }
