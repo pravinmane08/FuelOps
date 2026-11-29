@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Offline synthetic FuelOps dashboard reference">
+  <title>FuelOps | Synthetic dashboard</title>
+  <link rel="stylesheet" href="./dashboard.css">
+</head>
+<body>
+  <header class="masthead">
+    <div>
+      <p class="eyebrow">FuelOps / Reference workspace</p>
+      <h1>Station dashboard</h1>
+      <p class="subtitle">Read-only stock and shift reconciliation</p>
+    </div>
+    <span class="badge">SYNTHETIC DATA</span>
+  </header>
+  <main>
+    <section class="scope" aria-labelledby="scope-title">
+      <h2 id="scope-title">Review scope</h2>
+      <div class="selectors">
+        <label for="station">Station<select id="station"></select></label>
+        <label for="product">Product<select id="product"></select></label>
+        <label for="shift">Shift<select id="shift"></select></label>
+      </div>
+      <p id="scope-status" role="status" aria-live="polite">Loading synthetic fixture…</p>
+    </section>
+    <section aria-labelledby="stock-title">
+      <h2 id="stock-title">Stock ledger</h2>
+      <div class="cards">
+        <article><h3>Receipts</h3><p id="receipts" class="metric">—</p></article>
+        <article><h3>Dispensed</h3><p id="dispensed" class="metric">—</p></article>
+        <article><h3>Balance</h3><p id="balance" class="metric">—</p></article>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <caption>Scoped movement facts</caption>
+          <thead><tr><th scope="col">ID</th><th scope="col">Kind</th><th scope="col">Quantity</th><th scope="col">Reference</th></tr></thead>
+          <tbody id="movements"></tbody>
+        </table>
+      </div>
+    </section>
+    <section aria-labelledby="shift-title">
+      <div class="section-heading">
+        <h2 id="shift-title">Shift reconciliation</h2>
+        <span id="shift-state" class="state">—</span>
+      </div>
+      <dl class="facts">
+        <div><dt>Opening meter</dt><dd id="opening-meter">—</dd></div>
+        <div><dt>Meter volume</dt><dd id="meter-volume">—</dd></div>
+        <div><dt>Shift ledger dispensed</dt><dd id="shift-ledger">—</dd></div>
+        <div><dt>Volume variance</dt><dd id="volume-variance">—</dd></div>
+        <div><dt>Expected cash</dt><dd id="expected-cash">—</dd></div>
+        <div><dt>Collected cash</dt><dd id="collected-cash">—</dd></div>
+        <div><dt>Cash variance</dt><dd id="cash-variance">—</dd></div>
+        <div><dt>Approval actor</dt><dd id="approval-actor">—</dd></div>
+      </dl>
+    </section>
+  </main>
+  <footer>Offline fixture viewer · No API calls, authentication, writes or deployment</footer>
+  <script type="module" src="./dashboard.mjs"></script>
+</body>
+</html>
