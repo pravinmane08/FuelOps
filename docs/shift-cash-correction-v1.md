@@ -348,3 +348,31 @@ timeouts, backpressure and retry budgets, health checks, monitoring,
 session/gateway configuration, audit retention, accounting/security review
 and UAT remain open. No production connection, credentials, merge or
 deployment is part of this slice.
+
+
+## Bounded transaction-local lock and statement waits (synthetic)
+
+The correction command and read adapter set fixed transaction-local
+PostgreSQL bounds on every transaction: `lock_timeout=1000ms` and
+`statement_timeout=5000ms`. The settings are applied with
+`set_config(..., true)` inside the transaction, not to the pooled session;
+they are neither request-selected nor a production tuning recommendation.
+Each retry attempt reapplies them before reacquiring the station lock.
+
+SQLSTATE `55P03` fails closed as 503 `transaction_lock_timeout` and
+`57014` as 503 `transaction_statement_timeout`. Neither is retried.
+The existing retry allowlist remains only `40001` and `40P01`; unknown
+commit outcomes and transport failures remain non-retryable. Reads use one
+bounded transaction and are never retried. The limits bound individual
+statements/lock waits, not total request duration, connection establishment,
+or a production end-to-end deadline. A trusted factory must still bound
+connection establishment separately.
+
+Driver-independent tests prove transaction-local configuration on every
+attempt and read, no retry or driver-detail exposure for timeout states, and
+the idle connection boundary. Disposable PostgreSQL tests hold the station
+lock to prove a 503 with no correction, inject a server-side slow statement
+to prove cancellation and rollback, then release/retry explicitly and create
+exactly one correction. Only synthetic facts and isolated schemas are used.
+Production timeout sizing, request deadlines, connection establishment,
+monitoring, audit retention, security/accounting review and UAT remain open.
