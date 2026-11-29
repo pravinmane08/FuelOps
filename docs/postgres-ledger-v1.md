@@ -52,5 +52,4 @@ Run only against a disposable local test database:
 
 Without `FUELOPS_POSTGRES_DSN`, PostgreSQL tests are skipped; SQLite, web
 and mobile tests remain independent. No real station data or production
-credentials are used. Native API integration, PostgreSQL deployment,
-operational logging, security review and UAT remain outstanding.
+credentials are used. The synthetic [PostgreSQL dashboard read reference](postgres-read-v1.md) covers scoped read integration and index eligibility. PostgreSQL deployment, representative query-plan baselines, operational logging, security review and UAT remain outstanding.
