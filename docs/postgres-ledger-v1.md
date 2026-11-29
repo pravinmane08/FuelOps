@@ -22,7 +22,7 @@ The close trigger takes the same lock, checks the opening snapshot, and
 computes the ledger and expected cash snapshots in the database. Facts are
 append-only. Tenant/station/shift identifiers and idempotency keys are
 scoped by database constraints; approval requires a close through a foreign
-key. The migration is intentionally separate from the SQLite API.
+key. The migration is intentionally separate from the SQLite API. The [PostgreSQL dashboard read reference](postgres-read-v1.md) adds a separate read-only adapter and cursor migration.
 
 The reference assumes PostgreSQL READ COMMITTED isolation and one connection
 per worker. A station lock serializes writes across products; this favors
