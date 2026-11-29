@@ -22,7 +22,7 @@ export function createSyntheticReadTransport(data) {
         options.credentials !== "omit" || options.redirect !== "error")
       return response(403, { error: "forbidden" });
     const parts = url.pathname.split("/").filter(Boolean);
-    if (parts.length < 5 || parts[0] !== "v1" || parts[1] !== "stations")
+    if (parts.length < 4 || parts[0] !== "v1" || parts[1] !== "stations")
       return response(404, { error: "not_found" });
     const station = data.stations.find((item) => item.id === parts[2]);
     if (!station) return response(403, { error: "forbidden" });
