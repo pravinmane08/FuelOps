@@ -115,7 +115,7 @@ class PostgresLedgerTests(unittest.TestCase):
     def test_migration_is_idempotent_and_checksum_pinned(self):
         apply_migrations(self.db)
         self.assertEqual(
-            self.db.execute("SELECT count(*) FROM fuelops_schema_migration").fetchone()[0], 1
+            self.db.execute("SELECT count(*) FROM fuelops_schema_migration").fetchone()[0], 2
         )
         self.db.execute("UPDATE fuelops_schema_migration SET checksum = 'changed'")
         self.db.commit()
@@ -153,7 +153,7 @@ class PostgresLedgerTests(unittest.TestCase):
         self.dispense(self.db)
         self.assertEqual(self.close_shift(self.db), (25000, 150000))
         self.db.execute(
-            "INSERT INTO fuelops_shift_approval VALUES (%s, %s, %s, %s, %s)",
+            "INSERT INTO fuelops_shift_approval\n               (tenant, station, shift_id, actor, idempotency_key)\n               VALUES (%s, %s, %s, %s, %s)",
             ("tenant-a", "station-1", "shift-1", "supervisor", "approve-1"),
         )
         # The same shift ID in another tenant is independent.

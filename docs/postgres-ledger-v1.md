@@ -22,7 +22,7 @@ The close trigger takes the same lock, checks the opening snapshot, and
 computes the ledger and expected cash snapshots in the database. Facts are
 append-only. Tenant/station/shift identifiers and idempotency keys are
 scoped by database constraints; approval requires a close through a foreign
-key. The migration is intentionally separate from the SQLite API.
+key. The migration is intentionally separate from the SQLite API. The [PostgreSQL dashboard read reference](postgres-read-v1.md) adds a separate read-only adapter and cursor migration.
 
 The reference assumes PostgreSQL READ COMMITTED isolation and one connection
 per worker. A station lock serializes writes across products; this favors
@@ -52,5 +52,4 @@ Run only against a disposable local test database:
 
 Without `FUELOPS_POSTGRES_DSN`, PostgreSQL tests are skipped; SQLite, web
 and mobile tests remain independent. No real station data or production
-credentials are used. Native API integration, PostgreSQL deployment,
-operational logging, security review and UAT remain outstanding.
+credentials are used. The synthetic [PostgreSQL dashboard read reference](postgres-read-v1.md) covers scoped read integration and index eligibility. PostgreSQL deployment, representative query-plan baselines, operational logging, security review and UAT remain outstanding.
