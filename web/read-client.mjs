@@ -96,7 +96,7 @@ function shift(value, tenant, station, product) {
 }
 
 export function validatePage(value, kind, station, product, after, limit) {
-  object(value, "invalid_page");
+  if (!KINDS.has(kind)) fail("invalid_page_kind");\n  object(value, "invalid_page");
   id(value.tenant, "invalid_tenant");
   if (value.station !== station || value.product !== product || value.limit !== limit ||
       !Array.isArray(value.items) || value.items.length > limit) fail("scope_mismatch");
