@@ -1,0 +1,150 @@
+// Real Chromium smoke against the loopback-only synthetic PostgreSQL host.
+// Install the pinned runner with:
+// npm install --prefix web/browser --no-save --no-package-lock playwright@1.49.1
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import test from "node:test";
+import { chromium } from "playwright";
+
+async function startFixture() {
+  const child = spawn(process.env.PYTHON || "python", ["-m", "postgres.browser_preview_fixture"], {
+    cwd: new URL("../../backend", import.meta.url),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+  const lines = createInterface({ input: child.stdout });
+  let timer;
+  try {
+    const ready = await Promise.race([
+      once(lines, "line").then(([line]) => JSON.parse(line)),
+      once(child, "exit").then(([code]) => {
+        throw new Error("fixture exited before readiness (" + code + "): " + stderr);
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("fixture readiness timeout: " + stderr)), 20000);
+      }),
+    ]);
+    assert.match(ready.origin, /^http:\/\/127\.0\.0\.1:[0-9]+$/);
+    return { child, origin: ready.origin, stderr: () => stderr, lines };
+  } catch (error) {
+    child.kill("SIGTERM");
+    lines.close();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function stopFixture(fixture) {
+  fixture.lines.close();
+  if (fixture.child.exitCode !== null || fixture.child.signalCode !== null) return;
+  const exited = once(fixture.child, "exit");
+  fixture.child.kill("SIGTERM");
+  const [code, signal] = await Promise.race([
+    exited,
+    new Promise((_, reject) => setTimeout(
+      () => reject(new Error("fixture shutdown timeout: " + fixture.stderr())), 15000)),
+  ]);
+  assert.equal(signal, null, "fixture must clean up its schema");
+  assert.equal(code, 0, fixture.stderr());
+}
+
+test("Chromium reads only scoped synthetic correction evidence", { timeout: 90000 }, async () => {
+  const fixture = await startFixture();
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true });
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const requests = [];
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.pathname.startsWith("/v1/")) {
+        requests.push({ method: request.method(), url: url.href });
+      }
+    });
+    const status = async (expected) => {
+      await page.waitForFunction((value) =>
+        document.querySelector("#preview-status").textContent === value, expected);
+    };
+    const field = async (id, expected) => {
+      assert.equal(await page.locator("#evidence-" + id).innerText(), expected);
+    };
+    const station = page.locator("#preview-station");
+    const shift = page.locator("#preview-shift");
+    const read = page.getByRole("button", { name: "Read evidence" });
+    const session = async (value) => {
+      await context.clearCookies();
+      if (value) await context.addCookies([{
+        name: "fuelops_preview_session", value, url: fixture.origin,
+        httpOnly: true, sameSite: "Strict",
+      }]);
+    };
+
+    const response = await page.goto(fixture.origin + "/correction-preview.html");
+    assert.equal(response.status(), 200);
+    assert.match(response.headers()["content-security-policy"], /connect-src 'self'/);
+    assert.equal(await page.title(), "FuelOps | Correction evidence preview");
+    assert.equal(await page.getByRole("status").innerText(), "Select a scope to read evidence.");
+    await station.fill("station-1");
+    await shift.fill("shift-1");
+    await read.click();
+    await status("Authentication required.");
+    await field("tenant", "—");
+
+    await session("viewer-session");
+    await read.click();
+    await status("Correction evidence recorded (read-only).");
+    await field("tenant", "tenant-a");
+    await field("station", "station-1");
+    await field("shift", "shift-1");
+    await field("close", "Scoped shift close");
+    await field("original", "₹590.00");
+    await field("corrected", "₹600.00");
+    await field("delta", "₹10.00");
+    await field("reason", "cash_count_error");
+    await field("actor", "supervisor");
+
+    // Editing the scope clears the old evidence before another request.
+    await shift.fill("missing");
+    await status("Select a scope to read evidence.");
+    await field("tenant", "—");
+    await read.click();
+    await status("No correction recorded.");
+    await field("corrected", "—");
+
+    await shift.fill("shift-1");
+    await station.fill("station-2");
+    await read.click();
+    await status("Scope is not authorized.");
+    await field("tenant", "—");
+
+    await station.fill("station-1");
+    await session("other-session");
+    await read.click();
+    await status("No correction recorded.");
+    await field("tenant", "—");
+
+    // Native form validation must prevent invalid scope from issuing a GET.
+    const before = requests.length;
+    await shift.fill("../invalid");
+    await read.click();
+    assert.equal(await shift.evaluate((element) => element.validity.valid), false);
+    assert.equal(requests.length, before);
+    assert.deepEqual(errors, []);
+    assert.ok(requests.length >= 5);
+    assert.ok(requests.every(({ method, url }) =>
+      method === "GET" && new URL(url).origin === fixture.origin &&
+      new URL(url).pathname.endsWith("/correction")));
+    assert.ok(requests.every(({ url }) => !url.includes("corrected_collected")));
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await stopFixture(fixture);
+  }
+});

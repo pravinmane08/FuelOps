@@ -273,3 +273,32 @@ node --test web/*.test.mjs
 
 Browser/device UAT, production session/gateway configuration, accounting and
 security review, audit retention and deployment remain outstanding.
+
+
+## Synthetic Chromium browser smoke (not production UAT)
+
+The focused browser workstream exercises the actual correction preview in
+headless Chromium against the loopback-only host and a disposable PostgreSQL
+schema. `backend/postgres/browser_preview_fixture.py` refuses any DSN other
+than the loopback `fuelops_test` database and creates/drops a unique schema.
+It seeds only synthetic station, shift, actor and correction facts. The
+browser receives an opaque synthetic session cookie; no production session,
+credential, database, external URL or command is used.
+
+`web/browser/correction-preview.browser.mjs` verifies the real HTML/module/CSS
+composition, CSP, browser form validation, accessible status, authenticated
+read, immediate evidence clearing on scope edits, 401/403/404 distinctions,
+tenant isolation and GET-only requests. The browser and fixture are closed
+even on failure. CI installs pinned Playwright and Chromium in a dedicated
+job with an ephemeral PostgreSQL service:
+
+```sh
+npm install --prefix web/browser --no-save --no-package-lock playwright@1.49.1
+web/browser/node_modules/.bin/playwright install --with-deps chromium
+# From the repository root, with the disposable loopback fuelops_test DSN:
+node --test web/browser/correction-preview.browser.mjs
+```
+
+This is an automated synthetic Chromium smoke, not device/browser UAT,
+accessibility certification, production session configuration, accounting
+or security approval, audit retention, deployment or merge.
