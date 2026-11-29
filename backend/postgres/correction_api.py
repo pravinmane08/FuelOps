@@ -8,7 +8,7 @@ production database. Apply migrations before constructing the adapter.
 from shift_api import MONEY, nonnegative_scaled, rupees
 from shift_correction_api import REASONS
 from lifecycle_api import _key
-from postgres.transaction_retry import run_command_transaction
+from postgres.transaction_retry import run_command_transaction, run_read_transaction
 from stock_api import (
     ApiError, authorize, identifier, json_response, read_payload,
 )
@@ -107,9 +107,9 @@ class PostgresCorrectionStore:
         return run_command_transaction(self.db, command)
 
     def get(self, tenant, station, shift_id):
-        # End the read transaction before returning the connection to its
-        # worker. No caller-supplied tenant or actor is used.
-        with self.db.transaction():
+        # End the bounded read transaction before returning the connection to
+        # its worker. No caller-supplied tenant or actor is used.
+        def read():
             row = self.db.execute(
                 """SELECT id, tenant, station, shift_id, original_paise,
                           corrected_paise, reason, actor, created_at
@@ -120,6 +120,8 @@ class PostgresCorrectionStore:
             if row is None:
                 raise ApiError(404, "correction_not_found")
             return self._result(row)
+
+        return run_read_transaction(self.db, read)
 
 
 def route_request(environ):
