@@ -9,7 +9,7 @@ import math
 import re
 import time
 
-from stock_api import ApiError, IDENTIFIER, Principal, ROLES, json_response
+from stock_api import IDENTIFIER, Principal, ROLES, json_response
 
 
 class TokenVerificationError(Exception):
@@ -95,7 +95,7 @@ class VerifiedIdentityMiddleware:
             header = environ.get("HTTP_AUTHORIZATION")
             if not isinstance(header, str) or len(header) > 8192:
                 raise TokenVerificationError()
-            match = re.fullmatch(r"Bearer ([^\\s]+)", header, re.IGNORECASE)
+            match = re.fullmatch(r"Bearer ([^\s]+)", header, re.IGNORECASE)
             if match is None:
                 raise TokenVerificationError()
             claims = self.verifier(match.group(1))
