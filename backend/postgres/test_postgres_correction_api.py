@@ -250,7 +250,7 @@ class PostgresCorrectionApiTests(unittest.TestCase):
         self.db.commit()
         self.assertEqual(self.command(app)[0], "201 Created")
 
-
+    def test_waiting_exact_replay_observes_committed_fact(self):
         self.seed_close()
         # Hold the same station lock and insert the first fact without
         # committing. The API worker must wait, then return the original fact.
