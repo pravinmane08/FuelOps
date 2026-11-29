@@ -26,6 +26,8 @@ def route_template(path):
     if len(parts) == 5 and parts[3] == "stock":
         return "stock.balance"
     if parts[3] == "shifts":
+        if len(parts) == 4:
+            return "shift.list"
         if len(parts) == 5:
             return {
                 "open": "shift.open", "close": "shift.close",
