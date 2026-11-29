@@ -233,3 +233,43 @@ authorization failures, stale requests, accessible status and the GET-only
 surface. Browser/device UAT, production gateway/session configuration,
 accounting/security review and audit retention remain outstanding. No live
 connection, merge or deployment is part of this slice.
+
+
+## Loopback same-origin preview host (synthetic)
+
+`backend/postgres/synthetic_preview_host.py` composes the four allowlisted
+preview assets with the existing verified PostgreSQL correction gateway.
+It is a **synthetic reference**, not a production server, session store or
+deployment configuration. Only GET is exposed; command routes are rejected
+before session resolution or connection acquisition. Static paths are an
+exact allowlist, not a directory server. Responses use no-store, nosniff,
+no-referrer and a same-origin CSP.
+
+The injected resolver maps an opaque `fuelops_preview_session` ID to a token
+that the existing verifier authenticates. Caller-supplied Authorization,
+principal and cookie headers are not forwarded as identity. The host rejects
+missing, malformed, duplicate or unresolved session IDs; the correction
+gateway still enforces verified station/role/tenant scope before leasing a
+connection. No session issuance, real token, credential storage, TLS,
+rotation or production session policy is implemented. A real deployment
+must supply a reviewed session boundary and secure cookie policy.
+
+`backend/postgres/test_synthetic_preview_host.py` starts an ephemeral
+127.0.0.1 WSGI server and uses HTTP requests against the actual static
+assets and session boundary. Driver-independent tests cover the static
+allowlist, security headers, GET-only surface, spoofed Authorization,
+duplicate/malformed sessions and verified identity. The PostgreSQL test
+uses a disposable schema and the real correction gateway to prove a
+same-origin GET returns the scoped immutable fact, another tenant sees
+404, missing evidence is distinct from authentication failure, commands
+are denied before a lease, and every acquired connection is released.
+Only synthetic IDs and facts are used; no external network or live data
+is involved. This is HTTP integration coverage, **not** browser/device UAT.
+
+```sh
+python -m unittest discover -s backend -p 'test_*.py' -v
+node --test web/*.test.mjs
+```
+
+Browser/device UAT, production session/gateway configuration, accounting and
+security review, audit retention and deployment remain outstanding.
