@@ -59,6 +59,8 @@ test("scope, amounts, identity, reason and UTC time fail closed", () => {
   ];
   for (const [change, expected] of changes)
     assert.throws(() => validateCorrection({ ...fact, ...change }, "station-a", "shift-003"), expected);
+  const { close_id, ...postgresFact } = fact;
+  assert.equal(validateCorrection(postgresFact, "station-a", "shift-003"), postgresFact);
   assert.equal(validateCorrection({ ...fact, corrected_collected_rupees: "56.00",
     delta_rupees: "-3.00", created_at: "2026-11-29T10:00:00.123456Z" },
     "station-a", "shift-003").delta_rupees, "-3.00");
@@ -99,6 +101,8 @@ test("preview clears stale evidence and distinguishes empty, auth and error stat
   resolveOld({ ...fact, shift_id: "old" });
   await old;
   assert.deepEqual(events.filter(([kind]) => kind === "render"), [["render", "new"]]);
+  preview.invalidate();
+  assert.deepEqual(events.slice(-2), [["clear"], ["status", "Select a scope to read evidence."]]);
   await preview.load("station-a", "empty");
   await preview.load("station-a", "denied");
   await preview.load("station-a", "login");
