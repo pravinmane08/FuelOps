@@ -50,8 +50,9 @@ class DashboardReadStore:
 
     def __init__(self, stock_store):
         self.db = stock_store.db
-        self.lifecycle = LifecycleStore(stock_store)
+        # Lifecycle triggers reference shift_close; create that schema first.
         self.shifts = ShiftStore(stock_store)
+        self.lifecycle = LifecycleStore(stock_store)
         self.stock = stock_store
 
     @staticmethod
