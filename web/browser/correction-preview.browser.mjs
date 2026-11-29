@@ -43,11 +43,18 @@ async function stopFixture(fixture) {
   if (fixture.child.exitCode !== null || fixture.child.signalCode !== null) return;
   const exited = once(fixture.child, "exit");
   fixture.child.kill("SIGTERM");
-  const [code, signal] = await Promise.race([
-    exited,
-    new Promise((_, reject) => setTimeout(
-      () => reject(new Error("fixture shutdown timeout: " + fixture.stderr())), 15000)),
-  ]);
+  let timer;
+  let code, signal;
+  try {
+    [code, signal] = await Promise.race([
+      exited,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("fixture shutdown timeout: " + fixture.stderr())), 15000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
   assert.equal(signal, null, "fixture must clean up its schema");
   assert.equal(code, 0, fixture.stderr());
 }
