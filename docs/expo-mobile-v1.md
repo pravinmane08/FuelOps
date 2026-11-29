@@ -53,3 +53,10 @@ server-side tenant/station enforcement, loading/empty/error states against
 live data, pagination, native build and device/accessibility/UAT testing,
 security review, operational logging and deployment configuration. No native
 build or device execution is claimed by these contract tests.
+
+## Synthetic read preview
+
+The separate [mobile read preview](mobile-read-preview-v1.md) demonstrates
+opt-in, read-only scoped balance and cursor pages using an in-memory synthetic
+transport. It does not change the offline fixture viewer or connect to a live
+API.
