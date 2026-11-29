@@ -68,7 +68,7 @@ function validateCorrection(shift) {
   if (!["cash_count_error", "entry_error"].includes(correction.reason)) fail("invalid_correction_reason");
   id(correction.actor, "invalid_correction_actor");
   if (typeof correction.createdAt !== "string" ||
-      !/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$/.test(correction.createdAt) ||
+      !/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$/.test(correction.createdAt) ||
       !Number.isFinite(Date.parse(correction.createdAt)) ||
       new Date(correction.createdAt).toISOString() !== correction.createdAt) fail("invalid_correction_time");
 }
