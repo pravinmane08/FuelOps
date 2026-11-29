@@ -16,7 +16,7 @@ QUANTITY = re.compile(r"^(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,3})?$")
 ROLES = {
     "viewer": frozenset(("stock:read",)),
     "operator": frozenset(("stock:read", "stock:write")),
-    "supervisor": frozenset(("stock:read", "stock:write")),
+    "supervisor": frozenset(("stock:read", "stock:write", "shift:approve")),
 }
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS stock_movement (
@@ -147,12 +147,19 @@ class StockStore:
             current = self.balance(tenant, station, product)
             if kind == "DISPENSE" and qty > current:
                 raise ApiError(409, "insufficient_stock")
-            cursor = self.db.execute(
-                """INSERT INTO stock_movement
-                   (tenant, station, product, kind, quantity_milli, reference,
-                    idempotency_key, actor) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (tenant, station, product, kind, qty, reference, key, actor),
-            )
+            try:
+                cursor = self.db.execute(
+                    """INSERT INTO stock_movement
+                       (tenant, station, product, kind, quantity_milli, reference,
+                        idempotency_key, actor) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (tenant, station, product, kind, qty, reference, key, actor),
+                )
+            except sqlite3.IntegrityError as exc:
+                # The shift-close schema installs a database guard. Exact
+                # idempotent replays have already returned above.
+                if str(exc) == "shift_already_closed":
+                    raise ApiError(409, "shift_already_closed") from exc
+                raise
             row = self.db.execute(
                 "SELECT * FROM stock_movement WHERE id=?", (cursor.lastrowid,)
             ).fetchone()
