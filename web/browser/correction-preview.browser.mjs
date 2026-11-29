@@ -76,8 +76,9 @@ test("Chromium reads only scoped synthetic correction evidence", { timeout: 9000
       }
     });
     const status = async (expected) => {
-      await page.waitForFunction((value) =>
-        document.querySelector("#preview-status").textContent === value, expected);
+      // Use Playwright's locator polling rather than page-side eval: the
+      // preview CSP deliberately forbids unsafe-eval.
+      await page.getByText(expected, { exact: true }).waitFor({ state: "visible" });
     };
     const field = async (id, expected) => {
       assert.equal(await page.locator("#evidence-" + id).innerText(), expected);
@@ -141,7 +142,7 @@ test("Chromium reads only scoped synthetic correction evidence", { timeout: 9000
     const before = requests.length;
     await shift.fill("../invalid");
     await read.click();
-    assert.equal(await shift.evaluate((element) => element.validity.valid), false);
+    assert.equal(await page.locator("#preview-shift:invalid").count(), 1);
     assert.equal(requests.length, before);
     assert.deepEqual(errors, []);
     assert.ok(requests.length >= 5);
