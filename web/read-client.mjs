@@ -2,7 +2,7 @@
 // Authentication belongs to the trusted hosting boundary, never browser storage.
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const DECIMAL = /^-?(?:0|[1-9][0-9]{0,8})\.[0-9]{3}$/;
-const KINDS = new Set(["movements", "shifts"]);
+const MONEY = /^-?(?:0|[1-9][0-9]{0,8})\\.[0-9]{2}$/;\nconst KINDS = new Set(["movements", "shifts"]);
 const STATES = new Set(["OPEN", "CLOSED", "APPROVED"]);
 
 function fail(code) { throw new TypeError(code); }
@@ -78,7 +78,7 @@ function shift(value, tenant, station, product) {
   if (closed.opening_meter_litres !== opened.opening_meter_litres ||
       milliLitres(closed.closing_meter_litres) < milliLitres(opened.opening_meter_litres))
     fail("invalid_lifecycle");
-  actor(closed.actor);
+  for (const field of ["rate_rupees_per_litre", "expected_rupees", "collected_rupees",\n    "cash_variance_rupees"]) {\n    if (typeof closed[field] !== "string" || !MONEY.test(closed[field]) ||\n        (field !== "cash_variance_rupees" && closed[field].startsWith("-"))) fail("invalid_money");\n  }\n  actor(closed.actor);
   if (value.state === "CLOSED") {
     if (value.approval !== null) fail("invalid_lifecycle");
   } else {
