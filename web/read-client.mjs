@@ -79,7 +79,12 @@ function shift(value, tenant, station, product) {
   if (closed.opening_meter_litres !== opened.opening_meter_litres ||
       milliLitres(closed.closing_meter_litres) < milliLitres(opened.opening_meter_litres))
     fail("invalid_lifecycle");
-  for (const field of ["rate_rupees_per_litre", "expected_rupees", "collected_rupees",\n    "cash_variance_rupees"]) {\n    if (typeof closed[field] !== "string" || !MONEY.test(closed[field]) ||\n        (field !== "cash_variance_rupees" && closed[field].startsWith("-"))) fail("invalid_money");\n  }\n  actor(closed.actor);
+  for (const field of ["rate_rupees_per_litre", "expected_rupees", "collected_rupees",
+    "cash_variance_rupees"]) {
+    if (typeof closed[field] !== "string" || !MONEY.test(closed[field]) ||
+        (field !== "cash_variance_rupees" && closed[field].startsWith("-"))) fail("invalid_money");
+  }
+  actor(closed.actor);
   if (value.state === "CLOSED") {
     if (value.approval !== null) fail("invalid_lifecycle");
   } else {
@@ -96,7 +101,8 @@ function shift(value, tenant, station, product) {
 }
 
 export function validatePage(value, kind, station, product, after, limit) {
-  if (!KINDS.has(kind)) fail("invalid_page_kind");\n  object(value, "invalid_page");
+  if (!KINDS.has(kind)) fail("invalid_page_kind");
+  object(value, "invalid_page");
   id(value.tenant, "invalid_tenant");
   if (value.station !== station || value.product !== product || value.limit !== limit ||
       !Array.isArray(value.items) || value.items.length > limit) fail("scope_mismatch");
