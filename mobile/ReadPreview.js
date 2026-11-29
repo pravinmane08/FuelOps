@@ -69,6 +69,7 @@ export default function ReadPreview({ onClose }) {
   }, [stationId, productId, cursors]);
 
   function selectStation(id) {
+    generation.current += 1;
     const next = fixture.stations.find((item) => item.id === id);
     setResult({ status: "loading", data: null });
     setStationId(id);
@@ -76,11 +77,13 @@ export default function ReadPreview({ onClose }) {
     setHistory(initialHistory());
   }
   function selectProduct(id) {
+    generation.current += 1;
     setResult({ status: "loading", data: null });
     setProductId(id);
     setHistory(initialHistory());
   }
   function move(kind, direction, cursor) {
+    generation.current += 1;
     setResult({ status: "loading", data: null });
     setHistory((previous) => moveHistory(previous, kind, direction, cursor));
   }
