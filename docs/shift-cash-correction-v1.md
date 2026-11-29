@@ -288,7 +288,11 @@ credential, database, external URL or command is used.
 `web/browser/correction-preview.browser.mjs` verifies the real HTML/module/CSS
 composition, CSP, browser form validation, accessible status, authenticated
 read, immediate evidence clearing on scope edits, 401/403/404 distinctions,
-tenant isolation and GET-only requests. The browser and fixture are closed
+tenant isolation and GET-only requests. The fixture includes both positive
+and negative correction deltas in the same authorized scope. The browser
+submits the negative fact by keyboard, verifies its signed amount and reason,
+and injects a synthetic 503 after valid evidence to prove the preview clears
+rather than retaining stale facts. The browser and fixture are closed
 even on failure. CI installs pinned Playwright and Chromium in a dedicated
 job with an ephemeral PostgreSQL service:
 

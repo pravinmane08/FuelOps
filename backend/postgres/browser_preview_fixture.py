@@ -89,6 +89,14 @@ def main():
                                100000, 110000, 6000, 59000, "operator", "close-1"))
             db.execute(CORRECT, ("tenant-a", "station-1", "shift-1", 59000, 60000,
                                  "cash_count_error", "supervisor", "fix-1"))
+            # A second real, scoped fact exercises the negative signed-delta
+            # path in Chromium rather than relying only on a mocked response.
+            db.execute(OPEN, ("tenant-a", "station-1", "shift-2", "diesel",
+                              100000, "operator", "open-2"))
+            db.execute(CLOSE, ("tenant-a", "station-1", "shift-2", "diesel",
+                               100000, 110000, 6000, 59000, "operator", "close-2"))
+            db.execute(CORRECT, ("tenant-a", "station-1", "shift-2", 59000, 55000,
+                                 "entry_error", "supervisor", "fix-2"))
 
         @contextmanager
         def scope():

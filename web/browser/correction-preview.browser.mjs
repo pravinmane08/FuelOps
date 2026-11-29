@@ -117,6 +117,38 @@ test("Chromium reads only scoped synthetic correction evidence", { timeout: 9000
     await field("delta", "₹10.00");
     await field("reason", "cash_count_error");
     await field("actor", "supervisor");
+    assert.match(await page.locator("#evidence-time").innerText(),
+      /^[0-9]{4}-[0-9]{2}-[0-9]{2}T.*Z$/);
+
+    // Submit the second real synthetic fact with the keyboard. The old
+    // positive evidence must clear before the negative fact is rendered.
+    await shift.fill("shift-2");
+    await status("Select a scope to read evidence.");
+    await field("delta", "—");
+    await shift.press("Enter");
+    await status("Correction evidence recorded (read-only).");
+    await field("shift", "shift-2");
+    await field("original", "₹590.00");
+    await field("corrected", "₹550.00");
+    await field("delta", "₹-40.00");
+    await field("reason", "entry_error");
+    await field("actor", "supervisor");
+
+    // A synthetic service failure after valid evidence must fail closed. This
+    // is a browser-only fault injection; the preceding reads used the real
+    // loopback gateway and PostgreSQL fixture.
+    const failedUrl = fixture.origin + "/v1/stations/station-1/shifts/shift-2/correction";
+    const failRead = (route) => route.fulfill({
+      status: 503, contentType: "application/json",
+      body: JSON.stringify({ error: "transaction_retry_exhausted" }),
+    });
+    await page.route(failedUrl, failRead);
+    await read.click();
+    await status("Correction preview unavailable. No evidence is displayed.");
+    await field("tenant", "—");
+    await field("corrected", "—");
+    await field("delta", "—");
+    await page.unroute(failedUrl, failRead);
 
     // Editing the scope clears the old evidence before another request.
     await shift.fill("missing");
