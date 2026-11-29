@@ -22,11 +22,11 @@ class PostgresCorrectionStore:
 
     @staticmethod
     def _result(row):
-        (fact_id, tenant, station, shift_id, close_id, original, corrected,
+        (fact_id, tenant, station, shift_id, original, corrected,
          reason, actor, created_at) = row
         return {
             "id": fact_id, "tenant": tenant, "station": station,
-            "shift_id": shift_id, "close_id": close_id,
+            "shift_id": shift_id,
             "original_collected_rupees": rupees(original),
             "corrected_collected_rupees": rupees(corrected),
             "delta_rupees": rupees(corrected - original),
@@ -60,20 +60,19 @@ class PostgresCorrectionStore:
                 "SELECT fuelops_lock_station(%s, %s)", (tenant, station),
             )
             prior = self.db.execute(
-                """SELECT c.id, c.tenant, c.station, c.shift_id, s.id, c.original_paise,
-                          c.corrected_paise, c.reason, c.actor, c.created_at
-                     FROM fuelops_shift_cash_correction c
-                     JOIN fuelops_shift_close s USING (tenant, station, shift_id)
-                    WHERE c.tenant = %s AND c.station = %s AND c.idempotency_key = %s""",
+                """SELECT id, tenant, station, shift_id, original_paise,
+                          corrected_paise, reason, actor, created_at
+                     FROM fuelops_shift_cash_correction
+                    WHERE tenant = %s AND station = %s AND idempotency_key = %s""",
                 (tenant, station, key),
             ).fetchone()
             if prior:
-                if (prior[3], prior[6], prior[7], prior[8]) != (
+                if (prior[3], prior[5], prior[6], prior[7]) != (
                         shift_id, corrected, reason, actor):
                     raise ApiError(409, "idempotency_conflict")
                 return self._result(prior), False
             close = self.db.execute(
-                """SELECT id, collected_paise FROM fuelops_shift_close
+                """SELECT collected_paise FROM fuelops_shift_close
                     WHERE tenant = %s AND station = %s AND shift_id = %s""",
                 (tenant, station, shift_id),
             ).fetchone()
@@ -91,7 +90,7 @@ class PostgresCorrectionStore:
                 (tenant, station, shift_id),
             ).fetchone():
                 raise ApiError(409, "shift_already_corrected")
-            close_id, original = close
+            original = close[0]
             if corrected == original:
                 raise ApiError(400, "unchanged_cash")
             row = self.db.execute(
@@ -101,11 +100,9 @@ class PostgresCorrectionStore:
                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                    RETURNING id, tenant, station, shift_id, original_paise,
                              corrected_paise, reason, actor, created_at""",
-                (tenant, station, shift_id, close_id, original, corrected, reason, actor, key),
+                (tenant, station, shift_id, original, corrected, reason, actor, key),
             ).fetchone()
-            # The correction table references the close by scoped shift; expose
-            # the immutable close ID without changing the pinned migration.
-            return self._result((row[0], row[1], row[2], row[3], close_id, *row[4:])), True
+            return self._result(row), True
 
         return run_command_transaction(self.db, command)
 
@@ -114,11 +111,10 @@ class PostgresCorrectionStore:
         # worker. No caller-supplied tenant or actor is used.
         with self.db.transaction():
             row = self.db.execute(
-                """SELECT c.id, c.tenant, c.station, c.shift_id, s.id, c.original_paise,
-                          c.corrected_paise, c.reason, c.actor, c.created_at
-                     FROM fuelops_shift_cash_correction c
-                     JOIN fuelops_shift_close s USING (tenant, station, shift_id)
-                    WHERE c.tenant = %s AND c.station = %s AND c.shift_id = %s""",
+                """SELECT id, tenant, station, shift_id, original_paise,
+                          corrected_paise, reason, actor, created_at
+                     FROM fuelops_shift_cash_correction
+                    WHERE tenant = %s AND station = %s AND shift_id = %s""",
                 (tenant, station, shift_id),
             ).fetchone()
             if row is None:
