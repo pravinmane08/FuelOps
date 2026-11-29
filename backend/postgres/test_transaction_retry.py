@@ -1,0 +1,111 @@
+"""Driver-independent contracts for the synthetic command retry boundary."""
+from contextlib import contextmanager
+from types import SimpleNamespace
+import unittest
+
+from postgres.transaction_retry import run_command_transaction
+from stock_api import ApiError
+
+
+class SqlStateError(Exception):
+    def __init__(self, sqlstate):
+        super().__init__("synthetic database error")
+        self.sqlstate = sqlstate
+
+
+class FakeConnection:
+    def __init__(self, commit_states=(), status="IDLE"):
+        self.info = SimpleNamespace(
+            transaction_status=SimpleNamespace(name=status),
+        )
+        self.commit_states = list(commit_states)
+        self.entries = 0
+
+    @contextmanager
+    def transaction(self):
+        self.entries += 1
+        self.info.transaction_status = SimpleNamespace(name="INTRANS")
+        try:
+            yield
+            if self.commit_states:
+                state = self.commit_states.pop(0)
+                if state:
+                    raise SqlStateError(state)
+        finally:
+            self.info.transaction_status = SimpleNamespace(name="IDLE")
+
+
+class CommandTransactionTests(unittest.TestCase):
+    def test_aborted_attempt_restarts_whole_operation(self):
+        for state in ("40001", "40P01"):
+            with self.subTest(state=state):
+                db = FakeConnection()
+                calls, delays = [], []
+
+                def operation():
+                    calls.append("lock-and-recheck")
+                    if len(calls) == 1:
+                        raise SqlStateError(state)
+                    return "original-fact"
+
+                self.assertEqual(
+                    run_command_transaction(db, operation, sleep=delays.append),
+                    "original-fact",
+                )
+                self.assertEqual(db.entries, 2)
+                self.assertEqual(calls, ["lock-and-recheck"] * 2)
+                self.assertEqual(delays, [0.01])
+                self.assertEqual(db.info.transaction_status.name, "IDLE")
+
+    def test_commit_failure_is_retried_in_a_new_transaction(self):
+        db = FakeConnection(commit_states=("40001", None))
+        calls, delays = [], []
+        result = run_command_transaction(
+            db, lambda: calls.append("attempt") or "fact", sleep=delays.append,
+        )
+        self.assertEqual(result, "fact")
+        self.assertEqual(calls, ["attempt", "attempt"])
+        self.assertEqual(db.entries, 2)
+        self.assertEqual(delays, [0.01])
+
+    def test_exhaustion_is_bounded_and_does_not_expose_driver_error(self):
+        db = FakeConnection()
+        delays = []
+
+        def operation():
+            raise SqlStateError("40P01")
+
+        with self.assertRaises(ApiError) as caught:
+            run_command_transaction(db, operation, sleep=delays.append)
+        self.assertEqual((caught.exception.status, caught.exception.code),
+                         (503, "transaction_retry_exhausted"))
+        self.assertEqual(db.entries, 3)
+        self.assertEqual(delays, [0.01, 0.02])
+        self.assertEqual(db.info.transaction_status.name, "IDLE")
+
+    def test_non_retryable_and_domain_errors_are_not_retried(self):
+        for error in (SqlStateError("55P03"), OSError("connection lost"),
+                      ApiError(409, "idempotency_conflict")):
+            with self.subTest(error=type(error).__name__):
+                db = FakeConnection()
+                delays = []
+
+                def operation():
+                    raise error
+
+                with self.assertRaises(type(error)):
+                    run_command_transaction(db, operation, sleep=delays.append)
+                self.assertEqual(db.entries, 1)
+                self.assertEqual(delays, [])
+
+    def test_non_idle_connection_is_rejected_before_start(self):
+        for status in ("INTRANS", "INERROR", "UNKNOWN"):
+            with self.subTest(status=status):
+                db = FakeConnection(status=status)
+                with self.assertRaisesRegex(RuntimeError, "correction_connection_not_idle"):
+                    run_command_transaction(db, lambda: None)
+                self.assertEqual(db.entries, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
