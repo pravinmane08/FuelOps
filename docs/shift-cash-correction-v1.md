@@ -196,3 +196,40 @@ invalid IDs. This is an offline, read-only projection, not an API integration,
 command UI, authorization boundary, accounting policy or production data path.
 The authenticated web preview in PR #11 remains independent. No live data,
 credentials, merge or deployment are used.
+
+
+## Authenticated read-only correction preview (synthetic)
+
+The opt-in [correction preview](../web/correction-preview.html) is separate
+from the offline fixture dashboard and does not depend on the open web read
+preview in PR #11. It issues exactly one same-origin GET to
+`/v1/stations/{station}/shifts/{shift_id}/correction` after an explicit
+operator selection. It does not issue correction commands, accept tenant or
+actor selection, attach or store credentials, or infer lifecycle/settlement
+state. A trusted same-origin identity/session gateway is a prerequisite.
+
+The client validates station/shift scope, tenant, fact ID, fixed-point original
+and corrected cash, signed delta consistency, allowlisted reason, actor and
+UTC timestamp before rendering. SQLite supplies a numeric `close_id`;
+PostgreSQL v1 links the close through its scoped tenant/station/shift key and
+therefore displays “Scoped shift close” when no numeric close ID is present.
+The original close and correction remain separate evidence. Only the
+contractual JSON 404 `correction_not_found` means no correction; an unknown
+route, malformed response, 401, 403, 503 or transport failure clears evidence
+and fails closed. Scope edits abort pending work and clear previously rendered
+facts; a generation guard prevents stale responses from repainting a new scope.
+
+For a local synthetic preview, serve `web/` on loopback and route the API
+through a trusted same-origin synthetic gateway. Do not use production
+credentials or live station data. Run the Node contracts with:
+
+```sh
+node --test web/*.test.mjs
+```
+
+The tests use injected in-memory responses only and cover positive/negative
+deltas, scope and schema validation, 404 semantics, authentication and
+authorization failures, stale requests, accessible status and the GET-only
+surface. Browser/device UAT, production gateway/session configuration,
+accounting/security review and audit retention remain outstanding. No live
+connection, merge or deployment is part of this slice.
