@@ -197,7 +197,60 @@ class PostgresCorrectionApiTests(unittest.TestCase):
         ).fetchone()[0], 1)
         self.db.commit()
 
-    def test_waiting_exact_replay_observes_committed_fact(self):
+    def test_station_lock_timeout_is_bounded_and_not_retried(self):
+        self.seed_close()
+        holder = self.connect()
+        try:
+            holder.execute("SELECT fuelops_lock_station(%s, %s)",
+                           ("tenant-a", "station-1"))
+            app = application(self.db)
+            status, body = self.command(app)
+            self.assertEqual((status, body), (
+                "503 Service Unavailable", {"error": "transaction_lock_timeout"},
+            ))
+            self.assertEqual(self.db.info.transaction_status.name, "IDLE")
+            self.assertEqual(self.db.execute(
+                "SELECT count(*) FROM fuelops_shift_cash_correction"
+            ).fetchone()[0], 0)
+            self.db.commit()
+        finally:
+            holder.rollback()
+            holder.close()
+        self.assertEqual(self.command(app)[0], "201 Created")
+
+    def test_server_statement_timeout_fails_closed_and_rolls_back(self):
+        self.seed_close()
+
+        class SleepOnLock:
+            """Inject a synthetic slow server statement inside the transaction."""
+            def __init__(self, connection):
+                self.connection = connection
+                self.info = connection.info
+                self.injected = False
+
+            def transaction(self):
+                return self.connection.transaction()
+
+            def execute(self, query, params=None):
+                if not self.injected and "fuelops_lock_station" in query:
+                    self.injected = True
+                    self.connection.execute("SELECT pg_sleep(6)")
+                return self.connection.execute(query, params)
+
+        connection = SleepOnLock(self.db)
+        app = application(connection)
+        self.assertEqual(self.command(app), (
+            "503 Service Unavailable", {"error": "transaction_statement_timeout"},
+        ))
+        self.assertTrue(connection.injected)
+        self.assertEqual(self.db.info.transaction_status.name, "IDLE")
+        self.assertEqual(self.db.execute(
+            "SELECT count(*) FROM fuelops_shift_cash_correction"
+        ).fetchone()[0], 0)
+        self.db.commit()
+        self.assertEqual(self.command(app)[0], "201 Created")
+
+
         self.seed_close()
         # Hold the same station lock and insert the first fact without
         # committing. The API worker must wait, then return the original fact.
