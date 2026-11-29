@@ -3,7 +3,10 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 import unittest
 
-from postgres.transaction_retry import run_command_transaction
+from postgres.transaction_retry import (
+    LOCK_TIMEOUT, STATEMENT_TIMEOUT, TIMEOUT_SQL,
+    run_command_transaction, run_read_transaction,
+)
 from stock_api import ApiError
 
 
@@ -20,6 +23,11 @@ class FakeConnection:
         )
         self.commit_states = list(commit_states)
         self.entries = 0
+        self.settings = []
+
+    def execute(self, query, params):
+        self.setting_status = self.info.transaction_status.name
+        self.settings.append((query, params))
 
     @contextmanager
     def transaction(self):
@@ -84,7 +92,7 @@ class CommandTransactionTests(unittest.TestCase):
         self.assertEqual(db.info.transaction_status.name, "IDLE")
 
     def test_non_retryable_and_domain_errors_are_not_retried(self):
-        for error in (SqlStateError("55P03"), OSError("connection lost"),
+        for error in (OSError("connection lost"),
                       ApiError(409, "idempotency_conflict")):
             with self.subTest(error=type(error).__name__):
                 db = FakeConnection()
@@ -98,12 +106,45 @@ class CommandTransactionTests(unittest.TestCase):
                 self.assertEqual(db.entries, 1)
                 self.assertEqual(delays, [])
 
+    def test_transaction_local_bounds_apply_to_each_attempt_and_read(self):
+        db = FakeConnection(commit_states=("40001", None))
+        self.assertEqual(
+            run_command_transaction(db, lambda: "fact", sleep=lambda _: None),
+            "fact",
+        )
+        self.assertEqual(db.settings, [
+            (TIMEOUT_SQL, (LOCK_TIMEOUT, STATEMENT_TIMEOUT)),
+            (TIMEOUT_SQL, (LOCK_TIMEOUT, STATEMENT_TIMEOUT)),
+        ])
+        self.assertIn("true", TIMEOUT_SQL)
+        self.assertEqual(run_read_transaction(db, lambda: "read"), "read")
+        self.assertEqual(db.settings[-1], (TIMEOUT_SQL, (LOCK_TIMEOUT, STATEMENT_TIMEOUT)))
+        self.assertEqual(db.setting_status, "INTRANS")
+        self.assertEqual(db.info.transaction_status.name, "IDLE")
+
+    def test_lock_and_statement_timeouts_fail_closed_without_retry(self):
+        for state, code in (("55P03", "transaction_lock_timeout"),
+                            ("57014", "transaction_statement_timeout")):
+            for runner in (run_command_transaction, run_read_transaction):
+                with self.subTest(state=state, runner=runner.__name__):
+                    db = FakeConnection()
+                    def operation():
+                        raise SqlStateError(state)
+                    with self.assertRaises(ApiError) as caught:
+                        runner(db, operation)
+                    self.assertEqual((caught.exception.status, caught.exception.code),
+                                     (503, code))
+                    self.assertEqual(db.entries, 1)
+                    self.assertEqual(db.info.transaction_status.name, "IDLE")
+                    self.assertNotIn("synthetic database error", str(caught.exception))
+
     def test_non_idle_connection_is_rejected_before_start(self):
         for status in ("INTRANS", "INERROR", "UNKNOWN"):
             with self.subTest(status=status):
                 db = FakeConnection(status=status)
-                with self.assertRaisesRegex(RuntimeError, "correction_connection_not_idle"):
-                    run_command_transaction(db, lambda: None)
+                for runner in (run_command_transaction, run_read_transaction):
+                    with self.assertRaisesRegex(RuntimeError, "correction_connection_not_idle"):
+                        runner(db, lambda: None)
                 self.assertEqual(db.entries, 0)
 
 
