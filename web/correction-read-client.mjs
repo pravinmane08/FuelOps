@@ -39,7 +39,9 @@ export function validateCorrection(value, station, shift) {
   id(value.tenant, "invalid_tenant");
   if (value.station !== station || value.shift_id !== shift) fail("scope_mismatch");
   factId(value.id);
-  factId(value.close_id);
+  // SQLite exposes a close fact ID; PostgreSQL v1 links the close by the
+  // tenant/station/shift composite key and has no numeric close ID.
+  if (value.close_id !== undefined) factId(value.close_id);
   const original = paise(value.original_collected_rupees);
   const corrected = paise(value.corrected_collected_rupees);
   const delta = paise(value.delta_rupees, true);
