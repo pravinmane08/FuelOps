@@ -161,6 +161,42 @@ class PostgresCorrectionApiTests(unittest.TestCase):
         self.assertEqual(status, "201 Created")
         self.assertEqual(fact["delta_rupees"], "-10.00")
 
+    def test_server_serialization_abort_retries_whole_command(self):
+        self.seed_close()
+
+        class AbortFirstLock:
+            """Inject one server-side 40001 inside the real transaction."""
+
+            def __init__(self, connection):
+                self.connection = connection
+                self.info = connection.info
+                self.aborted = False
+
+            def transaction(self):
+                return self.connection.transaction()
+
+            def execute(self, query, params=None):
+                if not self.aborted and "fuelops_lock_station" in query:
+                    self.aborted = True
+                    self.connection.execute("""
+                        DO $ BEGIN
+                            RAISE EXCEPTION 'synthetic serialization abort'
+                                USING ERRCODE = '40001';
+                        END $
+                    """)
+                return self.connection.execute(query, params)
+
+        connection = AbortFirstLock(self.db)
+        app = application(connection)
+        status, fact = self.command(app)
+        self.assertTrue(connection.aborted)
+        self.assertEqual(status, "201 Created")
+        self.assertEqual(self.command(app), ("200 OK", fact))
+        self.assertEqual(self.db.execute(
+            "SELECT count(*) FROM fuelops_shift_cash_correction"
+        ).fetchone()[0], 1)
+        self.db.commit()
+
     def test_waiting_exact_replay_observes_committed_fact(self):
         self.seed_close()
         # Hold the same station lock and insert the first fact without
