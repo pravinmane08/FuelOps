@@ -16,7 +16,7 @@ QUANTITY = re.compile(r"^(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,3})?$")
 ROLES = {
     "viewer": frozenset(("stock:read",)),
     "operator": frozenset(("stock:read", "stock:write")),
-    "supervisor": frozenset(("stock:read", "stock:write")),
+    "supervisor": frozenset(("stock:read", "stock:write", "shift:approve")),
 }
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS stock_movement (
