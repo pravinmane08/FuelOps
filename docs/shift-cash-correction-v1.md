@@ -66,7 +66,38 @@ and reasons, direct database guards, immutable original facts, route
 compatibility and secret-safe telemetry. No network, real station data or
 production credentials are used.
 
+## PostgreSQL reference migration
+
+`backend/postgres/migrations/0003_shift_cash_correction.sql` adds the
+synthetic correction fact without editing the checksum-pinned 0001 ledger.
+The 0003 number leaves 0002 available for the independently reviewed read
+cursor migration in PR #12; this migration does not depend on 0002. Apply
+migrations only to an isolated synthetic schema with the existing
+`apply_migrations` runner.
+
+The PostgreSQL fact is scoped by tenant/station/shift, references the close,
+and stores the original and corrected paise, allowlisted reason, actor,
+idempotency key and transaction timestamp. Its insert guard takes the same
+station row lock as ledger writes, verifies the close and original amount,
+rejects an approved or already-corrected shift, and preserves the original
+close and stock facts. A new approval insert guard takes that same lock:
+approval-first rejects a waiting correction; correction-first allows the
+waiting approval after the correction commits. Update/delete triggers reject
+mutation. Unique constraints enforce one correction per shift and one
+idempotency key per station scope. These are database facts and guards, not a
+PostgreSQL HTTP command adapter or an implementation of replay responses.
+
+The disposable PostgreSQL tests use two connections and observe a real lock
+wait for both approval/correction orderings. They also cover scope reuse,
+original amount and close guards, allowlisted reasons, unchanged amounts,
+uniqueness, append-only behavior and unchanged close/stock facts. The existing
+migration runner test verifies all ordered migration versions and checksums.
+Without `FUELOPS_POSTGRES_DSN`, these tests are skipped; CI supplies only
+the ephemeral synthetic PostgreSQL service described in the
+[ledger reference](postgres-ledger-v1.md).
+
 Production adoption still requires a reviewed correction/reversal policy,
-PostgreSQL migration and concurrency coverage, accounting and security
-review, UI integration, operational audit retention and UAT. No production
-connection, deployment or merge is part of this slice.
+a PostgreSQL command adapter and idempotent replay contract, transaction
+retry/deadlock policy, accounting and security review, UI integration,
+operational audit retention and UAT. No production connection, deployment or
+merge is part of this slice.
