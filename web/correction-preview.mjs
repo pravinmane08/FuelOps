@@ -15,7 +15,7 @@ function clear() {
 
 function render(fact) {
   for (const [element, field] of fields) {
-    const value = fact[field];
+    const value = element === "close" ? (fact.close_id ?? "Scoped shift close") : fact[field];
     set("evidence-" + element,
       ["original", "corrected", "delta"].includes(element) ? "₹" + value : String(value));
   }
@@ -27,6 +27,12 @@ export function createCorrectionPreview(client, view) {
   let generation = 0;
   let controller = null;
   return {
+    invalidate() {
+      generation++;
+      if (controller) controller.abort();
+      view.clear();
+      view.status("Select a scope to read evidence.");
+    },
     async load(station, shift) {
       const current = ++generation;
       if (controller) controller.abort();
@@ -60,6 +66,10 @@ if (typeof document !== "undefined") {
   const preview = createCorrectionPreview(client, {
     clear, render, status: (value) => set("preview-status", value),
   });
+  // Editing either scope field immediately clears old evidence and cancels
+  // any pending request, even before the next submit.
+  for (const id of ["preview-station", "preview-shift"])
+    byId(id).addEventListener("input", () => preview.invalidate());
   byId("correction-form").addEventListener("submit", (event) => {
     event.preventDefault();
     preview.load(byId("preview-station").value, byId("preview-shift").value);
