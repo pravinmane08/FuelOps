@@ -1,7 +1,7 @@
 # FuelOps
 
 Synthetic reference slices for stock, shift lifecycle, identity boundaries and
-the read-only web dashboard. See [the web dashboard guide](docs/web-dashboard-v1.md)
-and [specialist workstreams](agents/README.md).
+the read-only web and Expo mobile dashboards. See [the web dashboard guide](docs/web-dashboard-v1.md)
+[the Expo mobile guide](docs/expo-mobile-v1.md), and [specialist workstreams](agents/README.md).
 
 No production data, credentials, deployment or merge is part of these slices.
