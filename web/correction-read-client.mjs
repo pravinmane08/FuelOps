@@ -1,0 +1,87 @@
+// Synthetic, read-only correction evidence. Authentication belongs to the
+// trusted same-origin hosting boundary; this client never accepts credentials.
+const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const MONEY = /^-?(?:0|[1-9][0-9]{0,8})\.[0-9]{2}$/;
+const REASONS = new Set(["cash_count_error", "entry_error"]);
+
+function fail(code) { throw new TypeError(code); }
+function id(value, code) {
+  if (typeof value !== "string" || !ID.test(value)) fail(code);
+  return value;
+}
+function factId(value) {
+  if (!Number.isSafeInteger(value) || value < 1) fail("invalid_fact_id");
+  return value;
+}
+function paise(value, signed = false) {
+  if (typeof value !== "string" || !MONEY.test(value) ||
+      (!signed && value.startsWith("-"))) fail("invalid_money");
+  const negative = value.startsWith("-");
+  const amount = Number((negative ? value.slice(1) : value).replace(".", ""));
+  if (!Number.isSafeInteger(amount) || (negative && amount === 0)) fail("invalid_money");
+  return negative ? -amount : amount;
+}
+function utc(value) {
+  // SQLite emits milliseconds; PostgreSQL may emit microseconds. Validate the
+  // calendar at millisecond precision without silently accepting rollover.
+  if (typeof value !== "string" ||
+      !/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3,6}Z$/.test(value))
+    fail("invalid_time");
+  const millis = value.replace(/(\.[0-9]{3})[0-9]{0,3}Z$/, "$1Z");
+  if (!Number.isFinite(Date.parse(millis)) || new Date(millis).toISOString() !== millis)
+    fail("invalid_time");
+  return value;
+}
+
+export function validateCorrection(value, station, shift) {
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    fail("invalid_correction");
+  id(value.tenant, "invalid_tenant");
+  if (value.station !== station || value.shift_id !== shift) fail("scope_mismatch");
+  factId(value.id);
+  factId(value.close_id);
+  const original = paise(value.original_collected_rupees);
+  const corrected = paise(value.corrected_collected_rupees);
+  const delta = paise(value.delta_rupees, true);
+  if (original === corrected || corrected - original !== delta) fail("invalid_delta");
+  if (!REASONS.has(value.reason)) fail("invalid_reason");
+  id(value.actor, "invalid_actor");
+  utc(value.created_at);
+  return value;
+}
+
+export function createCorrectionClient({ fetchImpl, origin }) {
+  if (typeof fetchImpl !== "function") fail("invalid_fetch");
+  const base = new URL(origin);
+  if (!["http:", "https:"].includes(base.protocol) || base.origin !== origin)
+    fail("invalid_origin");
+
+  return {
+    async read(station, shift, signal) {
+      id(station, "invalid_station");
+      id(shift, "invalid_shift");
+      const path = "/v1/stations/" + encodeURIComponent(station) +
+        "/shifts/" + encodeURIComponent(shift) + "/correction";
+      const url = new URL(path, base);
+      if (url.origin !== base.origin) fail("invalid_origin");
+      const response = await fetchImpl(url.href, {
+        method: "GET", credentials: "same-origin", cache: "no-store",
+        redirect: "error", headers: { Accept: "application/json" }, signal,
+      });
+      const type = response.headers.get("content-type") || "";
+      // A missing correction is distinct from a missing route. Only the
+      // documented, bounded JSON error can establish absence of evidence.
+      if (response.status === 404 && type.toLowerCase().startsWith("application/json")) {
+        const body = await response.json();
+        if (body && body.error === "correction_not_found") return null;
+      }
+      if (!response.ok) {
+        const error = new Error("correction_unavailable");
+        error.status = response.status;
+        throw error;
+      }
+      if (!type.toLowerCase().startsWith("application/json")) fail("invalid_content_type");
+      return validateCorrection(await response.json(), station, shift);
+    },
+  };
+}
