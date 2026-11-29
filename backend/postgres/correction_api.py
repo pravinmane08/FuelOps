@@ -22,11 +22,11 @@ class PostgresCorrectionStore:
 
     @staticmethod
     def _result(row):
-        (fact_id, tenant, station, shift_id, original, corrected,
+        (fact_id, tenant, station, shift_id, close_id, original, corrected,
          reason, actor, created_at) = row
         return {
             "id": fact_id, "tenant": tenant, "station": station,
-            "shift_id": shift_id,
+            "shift_id": shift_id, "close_id": close_id,
             "original_collected_rupees": rupees(original),
             "corrected_collected_rupees": rupees(corrected),
             "delta_rupees": rupees(corrected - original),
@@ -60,14 +60,14 @@ class PostgresCorrectionStore:
                 "SELECT fuelops_lock_station(%s, %s)", (tenant, station),
             )
             prior = self.db.execute(
-                """SELECT id, tenant, station, shift_id, original_paise,
+                """SELECT id, tenant, station, shift_id, close_id, original_paise,
                           corrected_paise, reason, actor, created_at
                      FROM fuelops_shift_cash_correction
                     WHERE tenant = %s AND station = %s AND idempotency_key = %s""",
                 (tenant, station, key),
             ).fetchone()
             if prior:
-                if (prior[3], prior[5], prior[6], prior[7]) != (
+                if (prior[3], prior[6], prior[7], prior[8]) != (
                         shift_id, corrected, reason, actor):
                     raise ApiError(409, "idempotency_conflict")
                 return self._result(prior), False
@@ -98,7 +98,7 @@ class PostgresCorrectionStore:
                    (tenant, station, shift_id, original_paise, corrected_paise,
                     reason, actor, idempotency_key)
                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                   RETURNING id, tenant, station, shift_id, original_paise,
+                   RETURNING id, tenant, station, shift_id, close_id, original_paise,
                              corrected_paise, reason, actor, created_at""",
                 (tenant, station, shift_id, original, corrected, reason, actor, key),
             ).fetchone()
