@@ -130,6 +130,27 @@ replay observes the committed fact. The PostgreSQL CI job supplies the
 explicit test DSN; without it these tests are skipped.
 
 This adapter does not implement a production gateway, connection pool,
-transaction retry/deadlock policy, accounting review, correction reversal,
-UI integration, deployment or UAT. No production credentials or live data
-are used.
+accounting review, correction reversal, UI integration, deployment or UAT.
+No production credentials or live data are used.
+
+## Bounded transaction retry (synthetic)
+
+The PostgreSQL correction **command** owns a top-level transaction on an idle
+worker connection. `backend/postgres/transaction_retry.py` retries the
+whole command at most three times only for PostgreSQL serialization failure
+(`40001`) or deadlock victim (`40P01`). Each failed transaction is rolled
+back before a bounded 10 ms / 20 ms delay; the next attempt reacquires the
+station lock and rechecks the idempotency key, close and approval state.
+A successful replay therefore returns the original fact rather than inserting
+a second correction. Exhaustion returns 503 `transaction_retry_exhausted`
+without exposing driver details. Domain errors, lock timeout (`55P03`),
+connection/transport errors and unknown commit outcomes are **not** retried.
+The read route is not retried. A non-idle connection is rejected before work
+starts, rather than retrying a savepoint inside a caller-owned transaction.
+
+Driver-independent tests cover operation- and commit-time aborts, both
+allowlisted SQLSTATEs, exhaustion, non-retryable errors, and the idle boundary.
+The disposable PostgreSQL test injects one server-side `40001` and proves the
+retried command creates exactly one correction and exact replay returns it.
+This is a bounded synthetic reference policy, not a production pool, retry
+budget, alerting, backpressure or ambiguous-commit recovery design.
