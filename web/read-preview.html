@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Read-only synthetic authenticated dashboard preview">
+  <title>FuelOps | Read API preview</title>
+  <link rel="stylesheet" href="./dashboard.css">
+</head>
+<body>
+  <header class="masthead">
+    <div>
+      <p class="eyebrow">FuelOps / Integration reference</p>
+      <h1>Dashboard read preview</h1>
+      <p class="subtitle">Same-origin, read-only synthetic API contract</p>
+    </div>
+    <span class="badge">READ ONLY</span>
+  </header>
+  <main>
+    <section aria-labelledby="scope-title">
+      <h2 id="scope-title">Review scope</h2>
+      <form id="scope-form">
+        <div class="selectors">
+          <label for="station">Station ID<input id="station" name="station" value="station-1" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}"></label>
+          <label for="product">Product ID<input id="product" name="product" value="diesel" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}"></label>
+          <label for="limit">Page size<input id="limit" name="limit" type="number" min="1" max="100" value="25" required></label>
+        </div>
+        <button id="load" type="submit">Load read-only facts</button>
+      </form>
+      <p id="scope-status" role="status" aria-live="polite">Enter a synthetic scope and load.</p>
+    </section>
+    <section aria-labelledby="stock-title">
+      <h2 id="stock-title">Stock balance</h2>
+      <p id="balance" class="metric">—</p>
+      <p>Balance is read independently; a partial movement page is not a complete ledger.</p>
+    </section>
+    <section aria-labelledby="movement-title">
+      <h2 id="movement-title">Movement facts</h2>
+      <div class="table-wrap">
+        <table>
+          <caption>Scoped movement page</caption>
+          <thead><tr><th scope="col">ID</th><th scope="col">Kind</th><th scope="col">Quantity</th><th scope="col">Reference</th></tr></thead>
+          <tbody id="movements"></tbody>
+        </table>
+      </div>
+      <div class="page-controls">
+        <button id="movement-prev" type="button" disabled>Previous movements</button>
+        <button id="movement-next" type="button" disabled>Next movements</button>
+      </div>
+    </section>
+    <section aria-labelledby="shift-title">
+      <h2 id="shift-title">Shift lifecycle facts</h2>
+      <div class="table-wrap">
+        <table>
+          <caption>Scoped shift page</caption>
+          <thead><tr><th scope="col">Shift</th><th scope="col">State</th><th scope="col">Opening meter</th><th scope="col">Volume variance</th><th scope="col">Cash variance</th></tr></thead>
+          <tbody id="shifts"></tbody>
+        </table>
+      </div>
+      <div class="page-controls">
+        <button id="shift-prev" type="button" disabled>Previous shifts</button>
+        <button id="shift-next" type="button" disabled>Next shifts</button>
+      </div>
+    </section>
+  </main>
+  <footer>Integration reference only · No browser token storage, commands, deployment or production data</footer>
+  <script type="module" src="./read-preview.mjs"></script>
+</body>
+</html>
