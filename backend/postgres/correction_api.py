@@ -17,8 +17,9 @@ from stock_api import (
 class PostgresCorrectionStore:
     """One append-only correction per close, serialized by the station lock."""
 
-    def __init__(self, connection):
+    def __init__(self, connection, *, deadline=None):
         self.db = connection
+        self.deadline = deadline
 
     @staticmethod
     def _result(row):
@@ -104,7 +105,7 @@ class PostgresCorrectionStore:
             ).fetchone()
             return self._result(row), True
 
-        return run_command_transaction(self.db, command)
+        return run_command_transaction(self.db, command, deadline=self.deadline)
 
     def get(self, tenant, station, shift_id):
         # End the bounded read transaction before returning the connection to
@@ -121,7 +122,7 @@ class PostgresCorrectionStore:
                 raise ApiError(404, "correction_not_found")
             return self._result(row)
 
-        return run_read_transaction(self.db, read)
+        return run_read_transaction(self.db, read, deadline=self.deadline)
 
 
 def route_request(environ):
@@ -156,14 +157,14 @@ def error_response(start_response, exc):
     return json_response(start_response, statuses[exc.status], {"error": exc.code})
 
 
-def application(connection):
+def application(connection, *, deadline=None):
     """WSGI adapter for only the PostgreSQL correction command/read routes.
 
     This deliberately does not fall through to the SQLite application. The
     hosting boundary must route these two paths explicitly and inject a
     verified principal. It is not a production database or gateway setup.
     """
-    store = PostgresCorrectionStore(connection)
+    store = PostgresCorrectionStore(connection, deadline=deadline)
 
     def app(environ, start_response):
         try:

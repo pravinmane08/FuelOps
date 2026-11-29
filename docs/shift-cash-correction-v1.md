@@ -376,3 +376,34 @@ to prove cancellation and rollback, then release/retry explicitly and create
 exactly one correction. Only synthetic facts and isolated schemas are used.
 Production timeout sizing, request deadlines, connection establishment,
 monitoring, audit retention, security/accounting review and UAT remain open.
+
+## Cooperative request deadline budget (synthetic)
+
+The verified correction gateway creates one trusted monotonic request budget
+(default 10 seconds, configurable at composition from greater than 0 to 30
+seconds) **after** route, identity and station/permission checks. The same
+`RequestDeadline` is passed to the connection scope and correction adapter.
+A deadline-aware scope must accept `deadline=`; the synthetic pool bounds
+capacity waiting by the smaller of its acquisition timeout and the remaining
+request budget. It also checks the budget after a trusted factory returns,
+discarding a connection obtained too late. The factory still owns a separate
+connect timeout: this cooperative budget cannot interrupt a blocking connect,
+driver call, commit or network transport.
+
+Each command attempt/read checks the remaining budget before starting, tightens
+transaction-local lock/statement limits to the remaining milliseconds, and
+checks again before commit. Retry delays are not started when they cannot fit
+in the remaining budget. Exhaustion returns 503 `request_deadline_exceeded`
+without driver details; an expired in-flight operation is rolled back before
+commit. A successful commit is not reclassified after the fact, because its
+outcome could be ambiguous. The existing SQLSTATE retry allowlist and
+transaction-local timeout mapping are unchanged.
+
+Driver-independent tests cover configuration, sub-millisecond expiry, SQL
+budget tightening, pre-commit expiry, retry delay suppression, bounded pool
+waiting, authorization-before-budget/acquisition and secret-safe 503 telemetry.
+The disposable PostgreSQL pool test proves a shorter request budget wins over
+capacity waiting without opening another connection or executing SQL. Only
+synthetic claims and isolated schemas are used. Production deadline propagation,
+connect/transport cancellation, sizing, monitoring, session/gateway
+configuration, audit retention, accounting/security review and UAT remain open.

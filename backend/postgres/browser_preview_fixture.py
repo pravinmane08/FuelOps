@@ -99,7 +99,7 @@ def main():
                                  "entry_error", "supervisor", "fix-2"))
 
         @contextmanager
-        def scope():
+        def scope(*, deadline=None):
             with connect() as conn:
                 yield conn
 

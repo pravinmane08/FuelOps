@@ -28,10 +28,21 @@ def _require_idle(connection):
         raise RuntimeError("correction_connection_not_idle")
 
 
-def _set_local_timeouts(connection):
-    # The third set_config argument makes both settings transaction-local.
-    # They are fixed reference bounds, never request-selected configuration.
-    connection.execute(TIMEOUT_SQL, (LOCK_TIMEOUT, STATEMENT_TIMEOUT))
+def _check_deadline(deadline):
+    if deadline is not None:
+        deadline.remaining()
+
+
+def _set_local_timeouts(connection, deadline):
+    # Transaction-local settings can only be tightened by the trusted budget.
+    if deadline is None:
+        settings = (LOCK_TIMEOUT, STATEMENT_TIMEOUT)
+    else:
+        settings = (
+            f"{deadline.milliseconds(1000)}ms",
+            f"{deadline.milliseconds(5000)}ms",
+        )
+    connection.execute(TIMEOUT_SQL, settings)
 
 
 def _raise_timeout(exc):
@@ -40,7 +51,7 @@ def _raise_timeout(exc):
         raise ApiError(503, code) from None
 
 
-def run_command_transaction(connection, operation, *, sleep=time.sleep):
+def run_command_transaction(connection, operation, *, sleep=time.sleep, deadline=None):
     """Run an idempotent command in a fresh, bounded transaction per attempt.
 
     A serialization failure (40001) or deadlock victim (40P01) aborts the
@@ -51,25 +62,38 @@ def run_command_transaction(connection, operation, *, sleep=time.sleep):
     _require_idle(connection)
     for attempt in range(MAX_ATTEMPTS):
         try:
+            _check_deadline(deadline)
             with connection.transaction():
-                _set_local_timeouts(connection)
-                return operation()
+                _set_local_timeouts(connection, deadline)
+                _check_deadline(deadline)
+                result = operation()
+                # Check before commit, not after a successful commit.
+                _check_deadline(deadline)
+                return result
         except Exception as exc:
             _raise_timeout(exc)
             if getattr(exc, "sqlstate", None) not in RETRYABLE_SQLSTATES:
                 raise
             if attempt + 1 == MAX_ATTEMPTS:
                 raise ApiError(503, "transaction_retry_exhausted") from None
-            sleep(BASE_DELAY_SECONDS * (2 ** attempt))
+            delay = BASE_DELAY_SECONDS * (2 ** attempt)
+            if deadline is not None and deadline.remaining() <= delay:
+                raise ApiError(503, "request_deadline_exceeded") from None
+            sleep(delay)
+            _check_deadline(deadline))
 
 
-def run_read_transaction(connection, operation):
+def run_read_transaction(connection, operation, *, deadline=None):
     """Run one bounded read transaction; never retry it."""
     _require_idle(connection)
     try:
+        _check_deadline(deadline)
         with connection.transaction():
-            _set_local_timeouts(connection)
-            return operation()
+            _set_local_timeouts(connection, deadline)
+            _check_deadline(deadline)
+            result = operation()
+            _check_deadline(deadline)
+            return result
     except Exception as exc:
         _raise_timeout(exc)
         raise

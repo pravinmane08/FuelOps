@@ -8,12 +8,14 @@ import time
 
 from identity_adapter import VerifiedIdentityMiddleware
 from postgres import correction_api
+from postgres.request_deadline import RequestDeadline
 from request_telemetry import RequestTelemetry
 from stock_api import ApiError, authorize, identifier
 
 
 def application(connection_scope, verifier, issuer, audience, emit, *,
-                identity_clock=time.time, telemetry_clock=time.monotonic):
+                identity_clock=time.time, telemetry_clock=time.monotonic,
+                request_timeout=10, deadline_clock=time.monotonic):
     """Compose secret-safe telemetry, verified identity and correction routes.
 
     connection_scope is a trusted, injected context-manager factory. It is
@@ -24,6 +26,7 @@ def application(connection_scope, verifier, issuer, audience, emit, *,
     """
     if not callable(connection_scope):
         raise ValueError("connection scope must be callable")
+    RequestDeadline(request_timeout, clock=deadline_clock)
 
     def dispatch(environ, start_response):
         try:
@@ -34,11 +37,15 @@ def application(connection_scope, verifier, issuer, audience, emit, *,
         except ApiError as exc:
             return correction_api.error_response(start_response, exc)
 
-        # The trusted provider owns acquisition, configuration and release.
+        # The same monotonic budget follows acquisition, retries and SQL.
         # Never infer tenant, station, schema or DSN from request data.
+        deadline = RequestDeadline(request_timeout, clock=deadline_clock)
         try:
-            with connection_scope() as connection:
-                iterable = correction_api.application(connection)(environ, start_response)
+            with connection_scope(deadline=deadline) as connection:
+                deadline.remaining()
+                iterable = correction_api.application(
+                    connection, deadline=deadline,
+                )(environ, start_response)
                 try:
                     return list(iterable)
                 finally:

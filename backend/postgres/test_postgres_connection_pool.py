@@ -84,6 +84,19 @@ class PostgresConnectionPoolTests(GatewayRequests, unittest.TestCase):
         self.assertEqual([event["status"] for event in self.events], [403, 503, 201, 200, 200])
         self.assertNotIn("fix-1", str(self.events))
 
+    def test_request_deadline_bounds_real_pool_wait_before_sql(self):
+        app = application(
+            self.pool.lease, verify, ISSUER, AUDIENCE, self.events.append,
+            identity_clock=lambda: 1000, request_timeout=0.02,
+        )
+        with self.pool.lease():
+            response, body = self.request(app, "GET", READ)
+        self.assertEqual((response[0], body), (
+            "503 Service Unavailable", {"error": "request_deadline_exceeded"},
+        ))
+        self.assertEqual(len(self.connections), 1)
+        self.assertEqual(self.events[-1]["status"], 503)
+
     def test_non_idle_lease_is_discarded_before_next_request(self):
         with self.pool.lease() as first:
             pid = first.info.backend_pid

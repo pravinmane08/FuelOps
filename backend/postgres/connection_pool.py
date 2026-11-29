@@ -56,9 +56,11 @@ class SyntheticConnectionPool:
             # A discarded connection must never be returned to the pool.
             pass
 
-    def _acquire(self):
-        deadline = time.monotonic() + self._timeout
+    def _acquire(self, deadline=None):
+        capacity_until = time.monotonic() + self._timeout
         while True:
+            if deadline is not None:
+                deadline.remaining()
             stale = None
             create = False
             with self._condition:
@@ -75,7 +77,9 @@ class SyntheticConnectionPool:
                     self._total += 1
                     create = True
                 else:
-                    remaining = deadline - time.monotonic()
+                    remaining = capacity_until - time.monotonic()
+                    if deadline is not None:
+                        remaining = min(remaining, deadline.remaining())
                     if remaining <= 0:
                         raise ApiError(503, "connection_pool_exhausted")
                     self._condition.wait(remaining)
@@ -90,6 +94,15 @@ class SyntheticConnectionPool:
                         self._total -= 1
                         self._condition.notify()
                     raise ApiError(503, "connection_unavailable") from None
+                if deadline is not None:
+                    try:
+                        deadline.remaining()
+                    except ApiError:
+                        self._close(connection)
+                        with self._condition:
+                            self._total -= 1
+                            self._condition.notify()
+                        raise
                 if not self._usable(connection):
                     self._close(connection)
                     with self._condition:
@@ -117,9 +130,9 @@ class SyntheticConnectionPool:
             self._close(connection)
 
     @contextmanager
-    def lease(self):
+    def lease(self, *, deadline=None):
         """Yield one exclusive connection; discard it after exceptional work."""
-        connection = self._acquire()
+        connection = self._acquire(deadline)
         try:
             yield connection
         except BaseException:

@@ -185,7 +185,7 @@ class PostgresPreviewHostTests(unittest.TestCase):
         self.db.commit()
 
         @contextmanager
-        def scope():
+        def scope(*, deadline=None):
             conn = self.connect()
             self.leases.append("acquired")
             try:

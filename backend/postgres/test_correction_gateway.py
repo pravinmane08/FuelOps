@@ -79,7 +79,7 @@ class CorrectionGatewayTests(GatewayRequests, unittest.TestCase):
         self.active = False
 
         @contextmanager
-        def scope():
+        def scope(*, deadline=None):
             self.assertFalse(self.active)
             self.active = True
             connection = object()
@@ -120,7 +120,7 @@ class CorrectionGatewayTests(GatewayRequests, unittest.TestCase):
         self.assertNotIn("secret", json.dumps(self.events))
 
     def test_consumes_and_closes_response_inside_lease(self):
-        def adapter(connection):
+        def adapter(connection, *, deadline=None):
             self.assertTrue(self.active)
             def app(environ, start_response):
                 self.assertEqual(environ["fuelops.principal"].tenant, "tenant-a")
@@ -146,7 +146,7 @@ class CorrectionGatewayTests(GatewayRequests, unittest.TestCase):
                          self.events[0]["request_id"])
 
     def test_adapter_failure_releases_lease_and_telemetry_is_secret_safe(self):
-        def adapter(connection):
+        def adapter(connection, *, deadline=None):
             def app(environ, start_response):
                 start_response("200 OK", [])
                 def body():
@@ -192,7 +192,7 @@ class PostgresCorrectionGatewayTests(GatewayRequests, unittest.TestCase):
         self.events = []
 
         @contextmanager
-        def scope():
+        def scope(*, deadline=None):
             conn = self.connect()
             self.leases.append(("open", conn))
             try:
