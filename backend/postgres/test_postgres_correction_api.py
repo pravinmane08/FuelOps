@@ -179,10 +179,10 @@ class PostgresCorrectionApiTests(unittest.TestCase):
                 if not self.aborted and "fuelops_lock_station" in query:
                     self.aborted = True
                     self.connection.execute("""
-                        DO $ BEGIN
+                        DO $$ BEGIN
                             RAISE EXCEPTION 'synthetic serialization abort'
                                 USING ERRCODE = '40001';
-                        END $
+                        END; $$
                     """)
                 return self.connection.execute(query, params)
 
