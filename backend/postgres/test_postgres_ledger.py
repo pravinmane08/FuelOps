@@ -25,7 +25,7 @@ OPEN = """INSERT INTO fuelops_shift_open
     VALUES (%s, %s, %s, %s, %s, %s, %s)"""
 MOVEMENT = """INSERT INTO fuelops_stock_movement
     (tenant, station, product, kind, quantity_milli, reference, actor, idempotency_key)
-    VALUES (%s, %s, %s, %s, %s, %s, %s)"""
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"""
 CLOSE = """INSERT INTO fuelops_shift_close
     (tenant, station, shift_id, product, opening_milli, closing_milli,
      rate_paise, collected_paise, actor, idempotency_key)
