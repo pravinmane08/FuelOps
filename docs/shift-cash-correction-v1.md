@@ -1,0 +1,72 @@
+# Shift cash correction v1 — synthetic reference
+
+This focused Backend / Security / QA slice addresses the correction-policy
+gap left by the [shift lifecycle](shift-close-api-v1.md). It permits one
+append-only cash correction for a **closed, unapproved** shift. It does not
+reopen a shift, edit the original close, change meter or stock facts, replace
+approval, or implement a production accounting policy.
+
+## Contract
+
+Compose `shift_correction_api.application(StockStore(connection))` inside
+[verified identity](verified-identity-adapter-v1.md) and outside the
+[request telemetry](request-telemetry-v1.md) wrapper. This composition
+preserves the existing stock, shift and dashboard read routes.
+
+| Method | Path | Permission | Result |
+| --- | --- | --- | --- |
+| POST | /v1/stations/{station}/shifts/correct | shift:approve | 201 new correction; 200 exact replay |
+| GET | /v1/stations/{station}/shifts/{shift_id}/correction | stock:read | 200 stored correction; 404 absent |
+
+The POST requires JSON and an `Idempotency-Key` header:
+
+```json
+{"shift_id":"shift-001","corrected_collected_rupees":"600.00","reason":"cash_count_error"}
+```
+
+`corrected_collected_rupees` is a nonnegative decimal string with at most
+two fractional digits. The reason is an allowlisted code:
+`cash_count_error` or `entry_error`. No free-text reason, tenant, station,
+actor, original amount, approval or stock change is accepted from the caller.
+The verified principal supplies scope and actor; only supervisors can
+correct, and viewers can read within their authorized station.
+
+The stored fact includes the close ID, original and corrected collected
+amounts, signed delta, reason, actor and UTC creation time. It never returns
+the idempotency key. The original close and lifecycle snapshot remain
+unchanged; consumers must explicitly read the correction and apply it as
+separate evidence. A correction is not an approval or a new cash settlement.
+
+A missing close returns 409 `shift_not_closed`; an approved shift returns
+409 `shift_already_approved`; a second correction returns 409
+`shift_already_corrected`. An unchanged amount returns 400
+`unchanged_cash`. An exact replay by the same actor returns the original
+fact even if approval subsequently occurred; a changed payload or actor
+with the same key returns 409 `idempotency_conflict`. Authorization occurs
+before payload validation. Missing authentication is 401; unauthorized
+station or role is 403.
+
+The correction and approval commands use the same SQLite write lock. Database
+triggers require the matching close and original amount, reject correction
+after approval, and reject correction updates/deletes. The original close,
+ledger movements and lifecycle facts remain append-only. This slice does
+not define a reopen, meter correction, repeated correction, reversal,
+post-approval adjustment, cash payout, tax adjustment or correction approval
+workflow.
+
+## Verification
+
+```sh
+python -m unittest discover -s backend -p 'test_*.py' -v
+```
+
+Synthetic in-memory tests cover supervisor authorization, tenant/station
+isolation, exact replay and conflicts, approval ordering, invalid amounts
+and reasons, direct database guards, immutable original facts, route
+compatibility and secret-safe telemetry. No network, real station data or
+production credentials are used.
+
+Production adoption still requires a reviewed correction/reversal policy,
+PostgreSQL migration and concurrency coverage, accounting and security
+review, UI integration, operational audit retention and UAT. No production
+connection, deployment or merge is part of this slice.
