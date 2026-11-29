@@ -8,6 +8,7 @@ production database. Apply migrations before constructing the adapter.
 from shift_api import MONEY, nonnegative_scaled, rupees
 from shift_correction_api import REASONS
 from lifecycle_api import _key
+from postgres.transaction_retry import run_command_transaction
 from stock_api import (
     ApiError, authorize, identifier, json_response, read_payload,
 )
@@ -54,7 +55,7 @@ class PostgresCorrectionStore:
         # The same transaction-scoped station lock is used by close, approval
         # and correction triggers. Take it before checking replay or lifecycle
         # state so a waiting command observes the committed predecessor.
-        with self.db.transaction():
+        def command():
             self.db.execute(
                 "SELECT fuelops_lock_station(%s, %s)", (tenant, station),
             )
@@ -102,6 +103,8 @@ class PostgresCorrectionStore:
                 (tenant, station, shift_id, original, corrected, reason, actor, key),
             ).fetchone()
             return self._result(row), True
+
+        return run_command_transaction(self.db, command)
 
     def get(self, tenant, station, shift_id):
         # End the read transaction before returning the connection to its
@@ -162,7 +165,8 @@ def application(connection):
             statuses = {400: "400 Bad Request", 401: "401 Unauthorized",
                         403: "403 Forbidden", 404: "404 Not Found",
                         405: "405 Method Not Allowed", 409: "409 Conflict",
-                        415: "415 Unsupported Media Type"}
+                        415: "415 Unsupported Media Type",
+                        503: "503 Service Unavailable"}
             return json_response(start_response, statuses[exc.status], {"error": exc.code})
 
     return app
