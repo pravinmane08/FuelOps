@@ -72,7 +72,7 @@ class PostgresCorrectionStore:
                     raise ApiError(409, "idempotency_conflict")
                 return self._result(prior), False
             close = self.db.execute(
-                """SELECT collected_paise FROM fuelops_shift_close
+                """SELECT id, collected_paise FROM fuelops_shift_close
                     WHERE tenant = %s AND station = %s AND shift_id = %s""",
                 (tenant, station, shift_id),
             ).fetchone()
@@ -90,17 +90,17 @@ class PostgresCorrectionStore:
                 (tenant, station, shift_id),
             ).fetchone():
                 raise ApiError(409, "shift_already_corrected")
-            original = close[0]
+            close_id, original = close
             if corrected == original:
                 raise ApiError(400, "unchanged_cash")
             row = self.db.execute(
                 """INSERT INTO fuelops_shift_cash_correction
-                   (tenant, station, shift_id, original_paise, corrected_paise,
+                   (tenant, station, shift_id, close_id, original_paise, corrected_paise,
                     reason, actor, idempotency_key)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                    RETURNING id, tenant, station, shift_id, close_id, original_paise,
                              corrected_paise, reason, actor, created_at""",
-                (tenant, station, shift_id, original, corrected, reason, actor, key),
+                (tenant, station, shift_id, close_id, original, corrected, reason, actor, key),
             ).fetchone()
             return self._result(row), True
 
@@ -111,7 +111,7 @@ class PostgresCorrectionStore:
         # worker. No caller-supplied tenant or actor is used.
         with self.db.transaction():
             row = self.db.execute(
-                """SELECT id, tenant, station, shift_id, original_paise,
+                """SELECT id, tenant, station, shift_id, close_id, original_paise,
                           corrected_paise, reason, actor, created_at
                      FROM fuelops_shift_cash_correction
                     WHERE tenant = %s AND station = %s AND shift_id = %s""",
