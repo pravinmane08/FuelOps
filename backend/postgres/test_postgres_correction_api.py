@@ -102,6 +102,11 @@ class PostgresCorrectionApiTests(unittest.TestCase):
              "supervisor-a"),
         )
         self.assertNotIn("idempotency_key", fact)
+        close_id = self.db.execute(
+            "SELECT id FROM fuelops_shift_close WHERE shift_id = 'shift-1'"
+        ).fetchone()[0]
+        self.db.commit()
+        self.assertEqual(fact["close_id"], close_id)
         self.assertTrue(fact["created_at"].endswith("Z"))
         self.assertEqual(self.request(
             app, "GET", "/v1/stations/station-1/shifts/shift-1/correction",
