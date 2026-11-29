@@ -101,3 +101,35 @@ a PostgreSQL command adapter and idempotent replay contract, transaction
 retry/deadlock policy, accounting and security review, UI integration,
 operational audit retention and UAT. No production connection, deployment or
 merge is part of this slice.
+
+
+## PostgreSQL command adapter (synthetic)
+
+`backend/postgres/correction_api.py` implements only the correction POST
+and correction GET routes above against the migrated PostgreSQL facts. It is
+an explicitly routed WSGI reference, not a fallback to the SQLite application.
+Compose it inside the verified identity middleware and outside request
+telemetry. The caller supplies one connection per worker, an isolated trusted
+`search_path`, READ COMMITTED isolation and an idle connection at request
+entry; the adapter never opens a connection or selects a database.
+
+The command validates the same payload, reason, idempotency key and verified
+principal as the SQLite reference. It takes `fuelops_lock_station` before
+checking the replay key or lifecycle state. An exact same-actor replay returns
+the original fact (200), including after approval; changed payload/actor
+returns 409. A new correction requires a close, no approval, no prior
+correction and a changed nonnegative amount. The database trigger remains
+the final guard. The original close and stock facts are never changed. GET
+is scoped by the verified tenant/station and returns no idempotency key.
+
+`backend/postgres/test_postgres_correction_api.py` uses only disposable
+synthetic schemas. It covers authorization and tenant isolation, validation,
+new/replayed/conflicting commands, approval ordering, signed deltas, immutable
+close/stock facts and a two-connection lock wait proving a concurrent exact
+replay observes the committed fact. The PostgreSQL CI job supplies the
+explicit test DSN; without it these tests are skipped.
+
+This adapter does not implement a production gateway, connection pool,
+transaction retry/deadlock policy, accounting review, correction reversal,
+UI integration, deployment or UAT. No production credentials or live data
+are used.
