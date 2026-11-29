@@ -80,7 +80,7 @@ def run_command_transaction(connection, operation, *, sleep=time.sleep, deadline
             if deadline is not None and deadline.remaining() <= delay:
                 raise ApiError(503, "request_deadline_exceeded") from None
             sleep(delay)
-            _check_deadline(deadline))
+            _check_deadline(deadline)
 
 
 def run_read_transaction(connection, operation, *, deadline=None):
