@@ -306,3 +306,45 @@ node --test web/browser/correction-preview.browser.mjs
 This is an automated synthetic Chromium smoke, not device/browser UAT,
 accessibility certification, production session configuration, accounting
 or security approval, audit retention, deployment or merge.
+
+
+## Bounded synthetic connection leases and backpressure
+
+`backend/postgres/connection_pool.py` provides an optional, bounded
+`SyntheticConnectionPool` lease factory for the verified correction gateway.
+It is the next reference boundary after the injected connection scope and
+bounded transaction retry; it is **not** a production pool or a deployment
+configuration.
+
+The trusted factory supplies connections with a fixed synthetic DSN,
+isolated trusted `search_path`, READ COMMITTED isolation and its own bounded
+connect timeout. The pool accepts no request-selected connection parameters.
+Its configured maximum includes idle, leased and in-progress connections;
+waiters have a finite capacity-acquisition deadline. An exhausted, closed or
+unavailable pool returns a bounded 503 error without driver details. The
+gateway checks verified route/station/permission before attempting a lease.
+Only open, unbroken, transaction-idle connections are reused. Exceptions,
+non-idle or broken connections discard the lease; close wakes waiters,
+closes idle connections and lets active leases drain before closing them.
+The timeout bounds capacity waiting, not connection establishment; the
+factory must bound connection establishment separately.
+
+```python
+pool = SyntheticConnectionPool(trusted_synthetic_connect, max_size=2,
+                               acquire_timeout=0.25)
+app = correction_gateway.application(pool.lease, verifier, issuer, audience, emit)
+# On shutdown:
+pool.close()
+```
+
+Driver-independent tests cover configuration bounds, exclusive reuse,
+saturation and wakeup, shutdown, failed factory calls, non-idle/broken
+connection disposal, authorization before acquisition and secret-safe 503
+telemetry. The disposable PostgreSQL tests prove a single real backend
+connection is reused across verified POST/replay/GET, saturation does not
+acquire another connection, and a non-idle lease is discarded. Only synthetic
+schemas and facts are used. Production sizing, connect/statement/lock
+timeouts, backpressure and retry budgets, health checks, monitoring,
+session/gateway configuration, audit retention, accounting/security review
+and UAT remain open. No production connection, credentials, merge or
+deployment is part of this slice.

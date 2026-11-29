@@ -36,14 +36,19 @@ def application(connection_scope, verifier, issuer, audience, emit, *,
 
         # The trusted provider owns acquisition, configuration and release.
         # Never infer tenant, station, schema or DSN from request data.
-        with connection_scope() as connection:
-            iterable = correction_api.application(connection)(environ, start_response)
-            try:
-                return list(iterable)
-            finally:
-                close = getattr(iterable, "close", None)
-                if close is not None:
-                    close()
+        try:
+            with connection_scope() as connection:
+                iterable = correction_api.application(connection)(environ, start_response)
+                try:
+                    return list(iterable)
+                finally:
+                    close = getattr(iterable, "close", None)
+                    if close is not None:
+                        close()
+        except ApiError as exc:
+            # A bounded provider may reject acquisition before a response has
+            # started. Never expose connection or pool implementation details.
+            return correction_api.error_response(start_response, exc)
 
     identity = VerifiedIdentityMiddleware(
         dispatch, verifier, issuer, audience, clock=identity_clock,
