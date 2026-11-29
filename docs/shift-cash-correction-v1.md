@@ -178,3 +178,21 @@ request acquires none. This is a synthetic composition contract only.
 Production pool sizing, timeouts, backpressure, gateway/server configuration,
 operational audit retention, accounting/security review and UAT remain open.
 No production credentials, live data, deployment or merge are used.
+
+
+## Offline dashboard evidence (synthetic)
+
+The static [web dashboard](web-dashboard-v1.md) projects correction evidence
+separately from the original close. Its fixture contains two stations with the
+same shift and correction IDs but different signed deltas, plus uncorrected
+and open shifts. The correction panel displays original and corrected cash,
+signed delta, corrected cash variance, allowlisted reason, actor and UTC time.
+The original collected cash, original variance, lifecycle state and approval
+remain unchanged. Missing evidence is explicitly cleared on every selection.
+
+The fixture validator rejects correction without a close, mismatched original
+cash, unchanged/negative/unsafe amounts, invalid reason/actor/UTC time, and
+invalid IDs. This is an offline, read-only projection, not an API integration,
+command UI, authorization boundary, accounting policy or production data path.
+The authenticated web preview in PR #11 remains independent. No live data,
+credentials, merge or deployment are used.

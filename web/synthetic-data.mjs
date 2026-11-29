@@ -21,6 +21,15 @@ export const fixture = {
           approval: { actor: "synthetic-supervisor" },
         },
         { id: "shift-002", product: "petrol", open: { openingMeterMilli: 50000 } },
+        {
+          id: "shift-003", product: "diesel", open: { openingMeterMilli: 100000 },
+          close: { closingMeterMilli: 101000, ratePaisePerLitre: 6000, collectedPaise: 5900 },
+          correction: {
+            id: "correction-001", originalCollectedPaise: 5900, correctedCollectedPaise: 6000,
+            reason: "cash_count_error", actor: "synthetic-supervisor",
+            createdAt: "2026-11-29T10:00:00.000Z",
+          },
+        },
       ],
     },
     {
@@ -33,6 +42,15 @@ export const fixture = {
       ],
       shifts: [
         { id: "shift-001", product: "diesel", open: { openingMeterMilli: 20000 } },
+        {
+          id: "shift-003", product: "diesel", open: { openingMeterMilli: 20000 },
+          close: { closingMeterMilli: 22000, ratePaisePerLitre: 6000, collectedPaise: 11800 },
+          correction: {
+            id: "correction-001", originalCollectedPaise: 11800, correctedCollectedPaise: 11500,
+            reason: "entry_error", actor: "synthetic-supervisor-b",
+            createdAt: "2026-11-29T11:00:00.000Z",
+          },
+        },
       ],
     },
   ],
