@@ -68,7 +68,7 @@ class PostgresLedgerTests(unittest.TestCase):
         return conn.execute(CLOSE, (
             "tenant-a", "station-1", "shift-1", "diesel", 100000, 125000,
             6000, 150000, "operator", "close-1",
-        ).fetchone()
+        )).fetchone()
 
     def start_blocked(self, operation):
         """Start a second connection and prove it is waiting on a DB lock."""
