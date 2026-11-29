@@ -5,6 +5,7 @@ transaction. It is a reference slice, not a production shift lifecycle.
 """
 from decimal import Decimal
 import re
+from lifecycle_api import LifecycleStore
 
 from stock_api import (
     ApiError, KEY, QUANTITY, authorize, identifier, json_response, litres,
@@ -118,6 +119,15 @@ class ShiftStore:
             ).fetchone()
             if existing:
                 raise ApiError(409, "shift_already_closed")
+            opened = self.db.execute(
+                """SELECT product, opening_milli FROM shift_open
+                   WHERE tenant=? AND station=? AND shift_id=?""",
+                (tenant, station, shift_id),
+            ).fetchone()
+            if opened is None:
+                raise ApiError(409, "shift_not_open")
+            if (opened["product"], opened["opening_milli"]) != (product, opening):
+                raise ApiError(409, "shift_open_mismatch")
             row = self.db.execute(
                 """SELECT COALESCE(SUM(quantity_milli), 0) AS dispensed
                    FROM stock_movement
@@ -174,26 +184,46 @@ class ShiftStore:
 
 
 def application(stock_store):
-    """Compose shift routes with the existing stock API."""
+    """Compose shift lifecycle and close routes with the stock API."""
     shifts = ShiftStore(stock_store)
+    lifecycle = LifecycleStore(stock_store)
     stock_app = stock_application(stock_store)
 
     def app(environ, start_response):
         parts = environ.get("PATH_INFO", "").strip("/").split("/")
-        if len(parts) != 5 or parts[:2] != ["v1", "stations"] or parts[3] != "shifts":
+        if (len(parts) not in (5, 6) or parts[:2] != ["v1", "stations"]
+                or parts[3] != "shifts"):
             return stock_app(environ, start_response)
         try:
             station = identifier(parts[2], "station")
             principal = environ.get("fuelops.principal")
             method = environ.get("REQUEST_METHOD", "")
-            # "close" is also a valid shift ID for GET. Only POST selects
-            # the close command; GET always selects the stored shift resource.
-            if parts[4] == "close" and method == "POST":
-                authorize(principal, station, "stock:write")
-                result, created = shifts.close(
-                    principal, station, read_payload(environ),
-                    environ.get("HTTP_IDEMPOTENCY_KEY"),
-                )
+            if len(parts) == 6:
+                if parts[5] != "lifecycle":
+                    raise ApiError(404, "not_found")
+                if method != "GET":
+                    raise ApiError(405, "method_not_allowed")
+                authorize(principal, station, "stock:read")
+                shift_id = identifier(parts[4], "shift_id")
+                result = lifecycle.get(principal.tenant, station, shift_id)
+                close_id = result.pop("close_id")
+                result["close"] = (shifts.get(principal.tenant, station, shift_id)
+                                   if close_id is not None else None)
+                return json_response(start_response, "200 OK", result)
+            # Commands are selected by POST; the same strings remain valid
+            # shift IDs when read with GET.
+            if method == "POST" and parts[4] in ("open", "close", "approve"):
+                command = parts[4]
+                permission = "shift:approve" if command == "approve" else "stock:write"
+                authorize(principal, station, permission)
+                payload = read_payload(environ)
+                key = environ.get("HTTP_IDEMPOTENCY_KEY")
+                if command == "open":
+                    result, created = lifecycle.open(principal, station, payload, key)
+                elif command == "approve":
+                    result, created = lifecycle.approve(principal, station, payload, key)
+                else:
+                    result, created = shifts.close(principal, station, payload, key)
                 return json_response(start_response, "201 Created" if created else "200 OK", result)
             if method != "GET":
                 raise ApiError(405, "method_not_allowed")
