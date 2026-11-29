@@ -19,6 +19,7 @@ class ShiftApiTests(unittest.TestCase):
             "opening_meter_litres": "100.000", "closing_meter_litres": "150.000",
             "rate_rupees_per_litre": "60.00", "collected_rupees": "2990.00",
         }
+        self.assertEqual(self.open()[0], "201 Created")
 
     def tearDown(self):
         self.db.close()
@@ -39,6 +40,13 @@ class ShiftApiTests(unittest.TestCase):
         response = []
         body = b"".join(self.app(env, lambda status, headers: response.append((status, headers))))
         return response[0][0], json.loads(body)
+
+    def open(self, payload=None, key="open-001", principal=None):
+        source = self.payload if payload is None else payload
+        opened = {field: source[field] for field in
+                  ("shift_id", "product", "opening_meter_litres")}
+        return self.request("POST", "/v1/stations/station-1/shifts/open",
+                            self.operator if principal is None else principal, opened, key)
 
     def close(self, payload=None, key="close-001", principal=None):
         return self.request("POST", "/v1/stations/station-1/shifts/close",
@@ -121,6 +129,7 @@ class ShiftApiTests(unittest.TestCase):
         other = Principal("tenant-b", "operator-2", "operator", frozenset(("station-1",)))
         status, body = self.request("GET", "/v1/stations/station-1/shifts/shift-001", other)
         self.assertEqual((status, body["error"]), ("404 Not Found", "shift_not_found"))
+        self.assertEqual(self.open(key="open-other", principal=other)[0], "201 Created")
         self.assertEqual(self.close(principal=other)[0], "201 Created")
         denied = Principal("tenant-a", "operator-1", "operator", frozenset(("station-2",)))
         self.assertEqual(self.close(principal=denied)[0], "403 Forbidden")
@@ -145,11 +154,14 @@ class ShiftApiTests(unittest.TestCase):
     def test_half_up_paise_rounding_and_zero_volume(self):
         small = dict(self.payload, opening_meter_litres="0", closing_meter_litres="0.005",
                      rate_rupees_per_litre="1.00", collected_rupees="0.01")
+        small = dict(small, shift_id="shift-small")
+        self.assertEqual(self.open(small, key="open-small")[0], "201 Created")
         status, body = self.close(small)
         self.assertEqual(status, "201 Created")
         self.assertEqual(body["expected_rupees"], "0.01")
         self.assertEqual(body["cash_variance_rupees"], "0.00")
         zero = dict(small, shift_id="shift-002", closing_meter_litres="0")
+        self.assertEqual(self.open(zero, key="open-002")[0], "201 Created")
         status, body = self.close(zero, key="close-002")
         self.assertEqual(status, "201 Created")
         self.assertEqual(body["meter_volume_litres"], "0.000")
@@ -168,6 +180,8 @@ class ShiftApiTests(unittest.TestCase):
         # dispatch by method so the stored resource remains readable.
         self.assertEqual(self.request("GET", "/v1/stations/station-1/shifts/close",
                                       self.viewer)[0], "404 Not Found")
+        self.assertEqual(self.open(dict(self.payload, shift_id="close"),
+                                   key="open-close")[0], "201 Created")
         status, created = self.close(dict(self.payload, shift_id="close"))
         self.assertEqual(status, "201 Created")
         status, read = self.request("GET", "/v1/stations/station-1/shifts/close", self.viewer)
