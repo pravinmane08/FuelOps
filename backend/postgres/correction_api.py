@@ -31,7 +31,7 @@ class PostgresCorrectionStore:
             "corrected_collected_rupees": rupees(corrected),
             "delta_rupees": rupees(corrected - original),
             "reason": reason, "actor": actor,
-            "created_at": created_at.isoformat().replace("+00:00", "Z"),
+            "created_at": created_at.isoformat(timespec="microseconds").replace("+00:00", "Z"),
         }
 
     @staticmethod
@@ -60,10 +60,11 @@ class PostgresCorrectionStore:
                 "SELECT fuelops_lock_station(%s, %s)", (tenant, station),
             )
             prior = self.db.execute(
-                """SELECT id, tenant, station, shift_id, close_id, original_paise,
-                          corrected_paise, reason, actor, created_at
-                     FROM fuelops_shift_cash_correction
-                    WHERE tenant = %s AND station = %s AND idempotency_key = %s""",
+                """SELECT c.id, c.tenant, c.station, c.shift_id, s.id, c.original_paise,
+                          c.corrected_paise, c.reason, c.actor, c.created_at
+                     FROM fuelops_shift_cash_correction c
+                     JOIN fuelops_shift_close s USING (tenant, station, shift_id)
+                    WHERE c.tenant = %s AND c.station = %s AND c.idempotency_key = %s""",
                 (tenant, station, key),
             ).fetchone()
             if prior:
@@ -95,14 +96,16 @@ class PostgresCorrectionStore:
                 raise ApiError(400, "unchanged_cash")
             row = self.db.execute(
                 """INSERT INTO fuelops_shift_cash_correction
-                   (tenant, station, shift_id, close_id, original_paise, corrected_paise,
+                   (tenant, station, shift_id, original_paise, corrected_paise,
                     reason, actor, idempotency_key)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                   RETURNING id, tenant, station, shift_id, close_id, original_paise,
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                   RETURNING id, tenant, station, shift_id, original_paise,
                              corrected_paise, reason, actor, created_at""",
                 (tenant, station, shift_id, close_id, original, corrected, reason, actor, key),
             ).fetchone()
-            return self._result(row), True
+            # The correction table references the close by scoped shift; expose
+            # the immutable close ID without changing the pinned migration.
+            return self._result((row[0], row[1], row[2], row[3], close_id, *row[4:])), True
 
         return run_command_transaction(self.db, command)
 
@@ -111,10 +114,11 @@ class PostgresCorrectionStore:
         # worker. No caller-supplied tenant or actor is used.
         with self.db.transaction():
             row = self.db.execute(
-                """SELECT id, tenant, station, shift_id, close_id, original_paise,
-                          corrected_paise, reason, actor, created_at
-                     FROM fuelops_shift_cash_correction
-                    WHERE tenant = %s AND station = %s AND shift_id = %s""",
+                """SELECT c.id, c.tenant, c.station, c.shift_id, s.id, c.original_paise,
+                          c.corrected_paise, c.reason, c.actor, c.created_at
+                     FROM fuelops_shift_cash_correction c
+                     JOIN fuelops_shift_close s USING (tenant, station, shift_id)
+                    WHERE c.tenant = %s AND c.station = %s AND c.shift_id = %s""",
                 (tenant, station, shift_id),
             ).fetchone()
             if row is None:
