@@ -31,10 +31,10 @@ def route_template(path):
         if len(parts) == 5:
             return {
                 "open": "shift.open", "close": "shift.close",
-                "approve": "shift.approve",
+                "approve": "shift.approve", "correct": "shift.correct",
             }.get(parts[4], "shift.read")
-        if len(parts) == 6 and parts[5] == "lifecycle":
-            return "shift.lifecycle"
+        if len(parts) == 6 and parts[5] in ("lifecycle", "correction"):
+            return "shift." + parts[5]
     return "unmatched"
 
 
