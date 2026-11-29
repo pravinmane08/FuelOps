@@ -15,7 +15,7 @@ try:
 except ImportError:
     psycopg = None
 
-from postgres.migrate import apply_migrations
+from postgres.migrate import MIGRATIONS, apply_migrations
 
 DSN = os.environ.get("FUELOPS_POSTGRES_DSN")
 ENABLED = bool(DSN and psycopg)
@@ -115,7 +115,10 @@ class PostgresLedgerTests(unittest.TestCase):
     def test_migration_is_idempotent_and_checksum_pinned(self):
         apply_migrations(self.db)
         self.assertEqual(
-            self.db.execute("SELECT count(*) FROM fuelops_schema_migration").fetchone()[0], 1
+            [row[0] for row in self.db.execute(
+                "SELECT version FROM fuelops_schema_migration ORDER BY version"
+            ).fetchall()],
+            [path.name for path in sorted(MIGRATIONS.glob("*.sql"))],
         )
         self.db.execute("UPDATE fuelops_schema_migration SET checksum = 'changed'")
         self.db.commit()
