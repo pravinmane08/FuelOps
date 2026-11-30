@@ -545,3 +545,33 @@ tests cover pre-acquisition authorization and fixed route telemetry.
 Only synthetic claims and isolated schemas are used. Automatic reconciliation,
 production monitoring/transport cancellation, session configuration, audit
 retention, accounting/security review, UAT and deployment remain open.
+
+## Explicit outcome observation in the synthetic preview
+
+The opt-in [correction preview](../web/correction-preview.html) also exposes
+the read-only ambiguous-commit outcome lookup. This is an explicit supervisor
+action, not a command, automatic replay, rollback inference or reconciliation
+service. Select the same station/shift and enter the **original**
+`Idempotency-Key` in the password-style field. The client sends it only in
+the `Idempotency-Key` header on a same-origin GET; it is never put in the
+URL, form serialization, response, storage, telemetry or status text. The
+trusted session still supplies the actor and tenant. The key field is cleared
+when scope changes, and editing it clears prior evidence and aborts stale work.
+
+A 200 displays the immutable fact separately from the original close. A
+contractual 404 is displayed as **Outcome not observed. Commit remains
+unknown.** It is not proof of rollback or permission to use a new key. A 409
+is a key/shift/actor conflict; 401, 403, malformed responses, other 404s and
+503 fail closed. The operator must compare the observed amount and reason
+with the original command. The preview cannot issue or replay a correction.
+
+Driver-independent Node contracts cover header-only key handling, validation,
+scope/fact validation, absence/conflict/error distinctions, stale response
+suppression and non-serialization of the key. The loopback Chromium/PostgreSQL
+fixture adds a synthetic supervisor session and verifies viewer denial,
+committed observation, not-observed, conflict, tenant isolation, scope/key
+clearing, native validation and GET-only requests. The HTTP host test verifies
+authorization before lease, header forwarding, no key in telemetry and no
+additional correction facts. Only synthetic keys, claims and disposable
+schemas are used. Production session configuration, automatic reconciliation,
+audit retention, accounting/security review and UAT remain outstanding.

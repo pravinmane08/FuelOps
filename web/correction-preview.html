@@ -34,6 +34,18 @@
       </form>
       <p id="preview-status" role="status" aria-live="polite">Select a scope to read evidence.</p>
     </section>
+    <section class="scope" aria-labelledby="outcome-title">
+      <h2 id="outcome-title">Observe an ambiguous commit</h2>
+      <p>Use the original key and the scope above to observe a committed
+         correction. Not observed is not proof of rollback. No command is sent.</p>
+      <form id="outcome-form" autocomplete="off">
+        <label for="outcome-key">Original idempotency key
+          <input id="outcome-key" type="password" autocomplete="off"
+                 pattern="[A-Za-z0-9][A-Za-z0-9_.:\x2D]{0,127}" required>
+        </label>
+        <button type="submit">Observe outcome</button>
+      </form>
+    </section>
     <section aria-labelledby="evidence-title">
       <h2 id="evidence-title">Append-only correction fact</h2>
       <p>This is separate evidence. It does not change the original close,

@@ -72,7 +72,8 @@ test("Chromium reads only scoped synthetic correction evidence", { timeout: 9000
     page.on("request", (request) => {
       const url = new URL(request.url());
       if (url.pathname.startsWith("/v1/")) {
-        requests.push({ method: request.method(), url: url.href });
+        requests.push({ method: request.method(), url: url.href,
+          key: request.headers()["idempotency-key"] });
       }
     });
     const status = async (expected) => {
@@ -86,6 +87,8 @@ test("Chromium reads only scoped synthetic correction evidence", { timeout: 9000
     const station = page.locator("#preview-station");
     const shift = page.locator("#preview-shift");
     const read = page.getByRole("button", { name: "Read evidence" });
+    const outcome = page.getByRole("button", { name: "Observe outcome" });
+    const key = page.locator("#outcome-key");
     const session = async (value) => {
       await context.clearCookies();
       if (value) await context.addCookies([{
@@ -170,18 +173,68 @@ test("Chromium reads only scoped synthetic correction evidence", { timeout: 9000
     await status("No correction recorded.");
     await field("tenant", "—");
 
+    // The original key is used only in the GET header. A viewer cannot
+    // observe outcomes, while the verified original supervisor can.
+    await session("viewer-session");
+    await key.fill("fix-1");
+    await outcome.click();
+    await status("Scope is not authorized.");
+    await field("tenant", "—");
+
+    await session("supervisor-session");
+    await outcome.click();
+    await status("Committed correction observed (read-only).");
+    await field("tenant", "tenant-a");
+    await field("shift", "shift-1");
+    await field("corrected", "₹600.00");
+    await field("actor", "supervisor");
+
+    await key.fill("not-observed");
+    await status("Select a scope to read evidence.");
+    await field("tenant", "—");
+    await outcome.click();
+    await status("Outcome not observed. Commit remains unknown.");
+    await field("tenant", "—");
+
+    // The same key on a different shift is a conflict, not absence.
+    await key.fill("fix-1");
+    await shift.fill("shift-2");
+    assert.equal(await key.inputValue(), "");
+    await key.fill("fix-1");
+    await outcome.click();
+    await status("Outcome key conflicts with this scope or actor.");
+    await field("tenant", "—");
+
+    await shift.fill("shift-1");
+    await key.fill("fix-1");
+    await session("other-supervisor-session");
+    await outcome.click();
+    await status("Outcome not observed. Commit remains unknown.");
+    await field("tenant", "—");
+
     // Native form validation must prevent invalid scope from issuing a GET.
     const before = requests.length;
     await shift.fill("../invalid");
     await read.click();
     assert.equal(await page.locator("#preview-shift:invalid").count(), 1);
     assert.equal(requests.length, before);
+    await shift.fill("shift-1");
+    await key.fill("bad!");
+    await outcome.click();
+    assert.equal(await page.locator("#outcome-key:invalid").count(), 1);
+    assert.equal(requests.length, before);
     assert.deepEqual(errors, []);
     assert.ok(requests.length >= 5);
     assert.ok(requests.every(({ method, url }) =>
       method === "GET" && new URL(url).origin === fixture.origin &&
-      new URL(url).pathname.endsWith("/correction")));
-    assert.ok(requests.every(({ url }) => !url.includes("corrected_collected")));
+      /\/correction(?:\/outcome)?$/.test(new URL(url).pathname)));
+    assert.ok(requests.every(({ url }) => !url.includes("corrected_collected") &&
+      !url.includes("fix-1") && !url.includes("not-observed")));
+    const outcomes = requests.filter(({ url }) => new URL(url).pathname.endsWith("/outcome"));
+    assert.ok(outcomes.length >= 5);
+    assert.ok(outcomes.every(({ key }) => ["fix-1", "not-observed"].includes(key)));
+    assert.ok(requests.filter(({ url }) => new URL(url).pathname.endsWith("/correction"))
+      .every(({ key }) => key === undefined));
     await context.close();
   } finally {
     if (browser) await browser.close();

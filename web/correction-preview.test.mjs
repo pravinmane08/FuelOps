@@ -125,3 +125,72 @@ test("preview is accessible, read-only and has no credential or command surface"
   assert.doesNotMatch(html + script, /localStorage|sessionStorage|innerHTML|method="post"/i);
   assert.match(script, /textContent/);
 });
+
+test("outcome lookup uses only the original key header and distinguishes not observed", async () => {
+  let request;
+  const client = clientWith(async (url, options) => {
+    request = { url, options };
+    return response(200, fact);
+  });
+  const signal = new AbortController().signal;
+  assert.deepEqual(await client.outcome("station-a", "shift-003", "fix:1_2.3", signal), fact);
+  assert.equal(request.url, "https://synthetic.invalid/v1/stations/station-a/shifts/shift-003/correction/outcome");
+  assert.equal(request.options.method, "GET");
+  assert.equal(request.options.headers["Idempotency-Key"], "fix:1_2.3");
+  assert.equal(request.options.headers.Authorization, undefined);
+  assert.equal(request.options.signal, signal);
+  assert.equal(request.options.body, undefined);
+  assert.ok(!request.url.includes("fix:1_2.3"));
+  for (const key of ["", "../bad", "a b", "x".repeat(129), null, undefined])
+    await assert.rejects(client.outcome("station-a", "shift-003", key), /invalid_idempotency_key/);
+  const absent = clientWith(async () => response(404, { error: "correction_outcome_not_found" }));
+  assert.equal(await absent.outcome("station-a", "shift-003", "fix-1"), null);
+  for (const [status, body] of [[404, { error: "correction_not_found" }],
+    [400, {}], [401, {}], [403, {}], [409, {}], [503, {}]]) {
+    const failed = clientWith(async () => response(status, body));
+    await assert.rejects(failed.outcome("station-a", "shift-003", "fix-1"),
+      (error) => error.status === status);
+  }
+  const malformed = clientWith(async () => response(200, { ...fact, actor: "bad!" }));
+  await assert.rejects(malformed.outcome("station-a", "shift-003", "fix-1"), /invalid_actor/);
+});
+
+test("outcome observation is read-only, fail-closed and stale-safe", async () => {
+  const events = [];
+  let resolveOld;
+  const view = {
+    clear: () => events.push(["clear"]),
+    render: (value) => events.push(["render", value.id]),
+    status: (value) => events.push(["status", value]),
+  };
+  const client = {
+    read: async () => fact,
+    outcome: (_station, _shift, key) => {
+      if (key === "old") return new Promise((resolve) => { resolveOld = resolve; });
+      if (key === "absent") return Promise.resolve(null);
+      if (key === "conflict") return Promise.reject(Object.assign(new Error("secret"), { status: 409 }));
+      return Promise.resolve(fact);
+    },
+  };
+  const preview = createCorrectionPreview(client, view);
+  const old = preview.load("station-a", "shift-003", "old");
+  await preview.load("station-a", "shift-003", "fix-1");
+  resolveOld({ ...fact, id: 99 });
+  await old;
+  assert.deepEqual(events.filter(([kind]) => kind === "render"), [["render", 1]]);
+  await preview.load("station-a", "shift-003", "absent");
+  await preview.load("station-a", "shift-003", "conflict");
+  assert.ok(events.some(([kind, value]) => kind === "status" &&
+    value === "Outcome not observed. Commit remains unknown."));
+  assert.ok(events.some(([kind, value]) => kind === "status" &&
+    value === "Committed correction observed (read-only)."));
+  assert.ok(events.some(([kind, value]) => kind === "status" &&
+    value === "Outcome key conflicts with this scope or actor."));
+  assert.ok(!JSON.stringify(events).includes("secret"));
+  const html = await readFile(new URL("./correction-preview.html", import.meta.url), "utf8");
+  const keyTag = html.match(/<input id="outcome-key"[^>]*>/)[0];
+  assert.match(keyTag, /type="password"/);
+  assert.match(keyTag, /autocomplete="off"/);
+  assert.doesNotMatch(keyTag, /name=/);
+  assert.match(html, /id="outcome-form"/);
+});

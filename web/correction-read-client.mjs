@@ -3,6 +3,7 @@
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const MONEY = /^-?(?:0|[1-9][0-9]{0,8})\.[0-9]{2}$/;
 const REASONS = new Set(["cash_count_error", "entry_error"]);
+const KEY = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 
 function fail(code) { throw new TypeError(code); }
 function id(value, code) {
@@ -58,32 +59,45 @@ export function createCorrectionClient({ fetchImpl, origin }) {
   if (!["http:", "https:"].includes(base.protocol) || base.origin !== origin)
     fail("invalid_origin");
 
+  async function get(station, shift, signal, key) {
+    id(station, "invalid_station");
+    id(shift, "invalid_shift");
+    const outcome = key !== undefined;
+    const path = "/v1/stations/" + encodeURIComponent(station) +
+      "/shifts/" + encodeURIComponent(shift) + "/correction" +
+      (outcome ? "/outcome" : "");
+    const url = new URL(path, base);
+    if (url.origin !== base.origin) fail("invalid_origin");
+    const headers = { Accept: "application/json" };
+    // The original key is header only, never a URL, stored credential,
+    // response field or telemetry dimension. No command is issued here.
+    if (outcome) headers["Idempotency-Key"] = key;
+    const response = await fetchImpl(url.href, {
+      method: "GET", credentials: "same-origin", cache: "no-store",
+      redirect: "error", headers, signal,
+    });
+    const type = response.headers.get("content-type") || "";
+    // A missing fact is distinct from a missing route. Only the documented
+    // bounded JSON error establishes absence of evidence.
+    if (response.status === 404 && type.toLowerCase().startsWith("application/json")) {
+      const body = await response.json();
+      if (body && body.error === (outcome ? "correction_outcome_not_found" : "correction_not_found"))
+        return null;
+    }
+    if (!response.ok) {
+      const error = new Error("correction_unavailable");
+      error.status = response.status;
+      throw error;
+    }
+    if (!type.toLowerCase().startsWith("application/json")) fail("invalid_content_type");
+    return validateCorrection(await response.json(), station, shift);
+  }
+
   return {
-    async read(station, shift, signal) {
-      id(station, "invalid_station");
-      id(shift, "invalid_shift");
-      const path = "/v1/stations/" + encodeURIComponent(station) +
-        "/shifts/" + encodeURIComponent(shift) + "/correction";
-      const url = new URL(path, base);
-      if (url.origin !== base.origin) fail("invalid_origin");
-      const response = await fetchImpl(url.href, {
-        method: "GET", credentials: "same-origin", cache: "no-store",
-        redirect: "error", headers: { Accept: "application/json" }, signal,
-      });
-      const type = response.headers.get("content-type") || "";
-      // A missing correction is distinct from a missing route. Only the
-      // documented, bounded JSON error can establish absence of evidence.
-      if (response.status === 404 && type.toLowerCase().startsWith("application/json")) {
-        const body = await response.json();
-        if (body && body.error === "correction_not_found") return null;
-      }
-      if (!response.ok) {
-        const error = new Error("correction_unavailable");
-        error.status = response.status;
-        throw error;
-      }
-      if (!type.toLowerCase().startsWith("application/json")) fail("invalid_content_type");
-      return validateCorrection(await response.json(), station, shift);
+    read: (station, shift, signal) => get(station, shift, signal),
+    async outcome(station, shift, key, signal) {
+      if (typeof key !== "string" || !KEY.test(key)) fail("invalid_idempotency_key");
+      return get(station, shift, signal, key);
     },
   };
 }

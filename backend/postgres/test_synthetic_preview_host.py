@@ -34,6 +34,7 @@ WEB = Path(__file__).resolve().parents[2] / "web"
 SESSIONS = {
     "viewer-session": "synthetic-viewer-token",
     "other-session": "synthetic-other-token",
+    "supervisor-session": "synthetic-supervisor-token",
 }
 
 
@@ -43,14 +44,15 @@ def resolve_session(session_id):
 
 def verifier(token):
     identities = {
-        "synthetic-viewer-token": ("tenant-a", "viewer-a", ["station-1"]),
-        "synthetic-other-token": ("tenant-b", "viewer-b", ["station-1"]),
+        "synthetic-viewer-token": ("tenant-a", "viewer-a", "viewer", ["station-1"]),
+        "synthetic-other-token": ("tenant-b", "viewer-b", "viewer", ["station-1"]),
+        "synthetic-supervisor-token": ("tenant-a", "supervisor", "supervisor", ["station-1"]),
     }
     if token not in identities:
         raise TokenVerificationError()
-    tenant, actor, stations = identities[token]
+    tenant, actor, role, stations = identities[token]
     return {"iss": ISSUER, "aud": AUDIENCE, "exp": time.time() + 300,
-            "sub": actor, "tenant": tenant, "role": "viewer", "stations": stations}
+            "sub": actor, "tenant": tenant, "role": role, "stations": stations}
 
 
 class QuietHandler(WSGIRequestHandler):
@@ -71,12 +73,14 @@ def loopback(app):
         thread.join(5)
 
 
-def request(origin, path, *, method="GET", cookie=None, authorization=None):
+def request(origin, path, *, method="GET", cookie=None, authorization=None, key=None):
     headers = {}
     if cookie is not None:
         headers["Cookie"] = cookie
     if authorization is not None:
         headers["Authorization"] = authorization
+    if key is not None:
+        headers["Idempotency-Key"] = key
     req = Request(origin + path, method=method, headers=headers,
                   data=b"{}" if method == "POST" else None)
     try:
@@ -212,6 +216,18 @@ class PostgresPreviewHostTests(unittest.TestCase):
                              ("tenant-a", "station-1", "shift-1", "590.00", "600.00", "10.00"))
             self.assertNotIn("idempotency_key", fact)
             self.assertEqual(result[1]["Cache-Control"], "no-store")
+            outcome = path + "/outcome"
+            self.assertEqual(request(origin, outcome, cookie=cookie, key="fix-1")[0], 403)
+            supervisor = "fuelops_preview_session=supervisor-session"
+            observed = request(origin, outcome, cookie=supervisor, key="fix-1")
+            self.assertEqual(observed[0], 200)
+            self.assertEqual(json_body(observed), fact)
+            self.assertEqual(json_body(request(origin, outcome, cookie=supervisor,
+                                               key="missing-key"))["error"],
+                             "correction_outcome_not_found")
+            self.assertEqual(json_body(request(origin, outcome, cookie=supervisor,
+                                               key=None))["error"],
+                             "invalid_idempotency_key")
             self.assertEqual(request(origin, path,
                                      cookie="fuelops_preview_session=other-session")[0], 404)
             self.assertEqual(json_body(request(origin,
@@ -219,9 +235,13 @@ class PostgresPreviewHostTests(unittest.TestCase):
                 "correction_not_found")
             self.assertEqual(request(origin, "/v1/stations/station-1/shifts/correct",
                                      method="POST", cookie=cookie)[0], 405)
-        self.assertEqual(self.leases, ["acquired", "released"] * 3)
-        self.assertTrue(all(event["route"] == "shift.correction" for event in events))
+        self.assertEqual(self.leases, ["acquired", "released"] * 6)
+        self.assertEqual([event["route"] for event in events],
+                         ["shift.correction", "shift.correction_outcome",
+                          "shift.correction_outcome", "shift.correction_outcome",
+                          "shift.correction_outcome", "shift.correction", "shift.correction"])
         self.assertNotIn("synthetic-viewer-token", json.dumps(events))
+        self.assertNotIn("fix-1", json.dumps(events))
         self.assertEqual(self.db.execute(
             "SELECT count(*) FROM fuelops_shift_cash_correction").fetchone()[0], 1)
         self.db.commit()

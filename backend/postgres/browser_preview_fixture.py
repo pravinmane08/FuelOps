@@ -31,6 +31,8 @@ AUDIENCE = "fuelops-synthetic"
 SESSIONS = {
     "viewer-session": "synthetic-viewer-token",
     "other-session": "synthetic-other-token",
+    "supervisor-session": "synthetic-supervisor-token",
+    "other-supervisor-session": "synthetic-other-supervisor-token",
 }
 
 
@@ -41,14 +43,16 @@ class QuietHandler(WSGIRequestHandler):
 
 def verifier(token):
     identities = {
-        "synthetic-viewer-token": ("tenant-a", "viewer-a"),
-        "synthetic-other-token": ("tenant-b", "viewer-b"),
+        "synthetic-viewer-token": ("tenant-a", "viewer-a", "viewer"),
+        "synthetic-other-token": ("tenant-b", "viewer-b", "viewer"),
+        "synthetic-supervisor-token": ("tenant-a", "supervisor", "supervisor"),
+        "synthetic-other-supervisor-token": ("tenant-b", "supervisor-b", "supervisor"),
     }
     if token not in identities:
         raise TokenVerificationError()
-    tenant, actor = identities[token]
+    tenant, actor, role = identities[token]
     return {"iss": ISSUER, "aud": AUDIENCE, "exp": time.time() + 300,
-            "sub": actor, "tenant": tenant, "role": "viewer",
+            "sub": actor, "tenant": tenant, "role": role,
             "stations": ["station-1"]}
 
 

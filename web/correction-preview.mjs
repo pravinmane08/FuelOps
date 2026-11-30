@@ -33,26 +33,31 @@ export function createCorrectionPreview(client, view) {
       view.clear();
       view.status("Select a scope to read evidence.");
     },
-    async load(station, shift) {
+    async load(station, shift, key) {
       const current = ++generation;
       if (controller) controller.abort();
       controller = new AbortController();
+      const outcome = key !== undefined;
       view.clear();
-      view.status("Loading correction evidence…");
+      view.status(outcome ? "Observing correction outcome…" : "Loading correction evidence…");
       try {
-        const fact = await client.read(station, shift, controller.signal);
+        const fact = outcome
+          ? await client.outcome(station, shift, key, controller.signal)
+          : await client.read(station, shift, controller.signal);
         if (current !== generation) return;
         if (fact === null) {
-          view.status("No correction recorded.");
+          view.status(outcome ? "Outcome not observed. Commit remains unknown." : "No correction recorded.");
           return;
         }
         view.render(fact);
-        view.status("Correction evidence recorded (read-only).");
+        view.status(outcome ? "Committed correction observed (read-only)." :
+          "Correction evidence recorded (read-only).");
       } catch (error) {
         if (current !== generation) return;
         view.clear();
         view.status(error && error.status === 401 ? "Authentication required." :
           error && error.status === 403 ? "Scope is not authorized." :
+          outcome && error && error.status === 409 ? "Outcome key conflicts with this scope or actor." :
           "Correction preview unavailable. No evidence is displayed.");
       }
     },
@@ -66,12 +71,21 @@ if (typeof document !== "undefined") {
   const preview = createCorrectionPreview(client, {
     clear, render, status: (value) => set("preview-status", value),
   });
-  // Editing either scope field immediately clears old evidence and cancels
-  // any pending request, even before the next submit.
+  // Editing scope or the original key clears old evidence and cancels pending
+  // work. A key must not silently carry into a different scope.
   for (const id of ["preview-station", "preview-shift"])
-    byId(id).addEventListener("input", () => preview.invalidate());
+    byId(id).addEventListener("input", () => {
+      byId("outcome-key").value = "";
+      preview.invalidate();
+    });
+  byId("outcome-key").addEventListener("input", () => preview.invalidate());
   byId("correction-form").addEventListener("submit", (event) => {
     event.preventDefault();
     preview.load(byId("preview-station").value, byId("preview-shift").value);
+  });
+  byId("outcome-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    preview.load(byId("preview-station").value, byId("preview-shift").value,
+      byId("outcome-key").value);
   });
 }
