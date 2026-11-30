@@ -78,7 +78,8 @@ def _entry(outcome, window_seconds, window_start, count):
     }
 
 
-def _ack_key(entry):
+def entry_key(entry):
+    """Validate an entry and return its stable database key and threshold."""
     if not isinstance(entry, dict) or set(entry) != _FIELDS or entry["event"] != _EVENT:
         raise ValueError("invalid reconciliation outbox entry")
     text = entry["window_start"]
@@ -142,7 +143,7 @@ class SyntheticReconciliationAlertOutbox:
         commit is not replayed or treated as delivery; the caller may inspect
         pending state on a fresh lease under a separately reviewed policy.
         """
-        key = _ack_key(entry)
+        key = entry_key(entry)
         deadline.remaining()
         with self.connection_scope(deadline=deadline) as connection:
             def write():

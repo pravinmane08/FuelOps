@@ -962,3 +962,62 @@ append-only guards. Only synthetic IDs and isolated schemas are used; production
 routing, retention/access controls, session/gateway configuration,
 accounting/security review and UAT remain outstanding. No live data,
 production connection, merge or deployment is part of this slice.
+
+
+## Synthetic idempotent alert delivery confirmation
+
+The next bounded monitoring boundary after the durable outbox is a
+**synthetic, database-backed idempotent sink** and an explicit one-shot
+consumer. Migration `0007_reconciliation_alert_delivery.sql` adds an
+append-only confirmation table keyed by the existing outbox composite key.
+It references the outbox, stores only the fixed outcome/window key and a
+database timestamp, and does not implement external routing, paging or
+production delivery.
+
+`SyntheticReconciliationAlertSink.deliver()` validates the exact canonical
+outbox entry and threshold, then inserts a confirmation or verifies an
+identical existing confirmation in a deadline-bound transaction. A new
+confirmation returns `True`; an already confirmed entry returns `False`.
+Unknown keys, mismatched thresholds, invalid results, deadline expiry and
+ambiguous commits fail closed. An ambiguous commit is not replayed or treated
+as confirmation.
+
+`SyntheticReconciliationAlertConsumer.run_once()` reads at most 1–100 pending
+entries, confirms each through the injected synthetic sink, then appends the
+outbox receipt under the **same** deadline. It never acknowledges before a
+confirmed sink result. Pending reads are not reservations: concurrent
+consumers may deliver the same key, but both sink confirmation and receipt
+are idempotent. A failure stops the batch; already completed entries remain
+completed. A crash after confirmation but before receipt leaves the entry
+pending, and a later explicit run can confirm the same key without creating a
+second sink fact before acknowledging it.
+
+```python
+from postgres.reconciliation_delivery import (
+    SyntheticReconciliationAlertConsumer, SyntheticReconciliationAlertSink,
+)
+from postgres.reconciliation_outbox import SyntheticReconciliationAlertOutbox
+
+outbox = SyntheticReconciliationAlertOutbox(pool.lease)
+sink = SyntheticReconciliationAlertSink(pool.lease)
+consumer = SyntheticReconciliationAlertConsumer(outbox, sink)
+summary = consumer.run_once(deadline=deadline, limit=20)
+```
+
+The summary contains only the fixed event name and bounded counts; no request
+ID, key, tenant, station, actor, shift, amount, SQLSTATE or driver detail is
+selected or emitted. This is not an external sink, scheduler, routing/paging
+policy, guaranteed delivery, production monitoring, retention/deletion or
+access-control policy. No correction command is replayed or changed. Production
+routing, session/gateway configuration, audit retention/access controls,
+accounting/security review and UAT remain open. Only synthetic IDs and
+isolated schemas are used; no live data, production connection, merge or
+deployment is part of this slice.
+
+Driver-independent contracts cover exact-key validation, idempotent sink
+confirmation, confirmation-before-receipt ordering, bounded batches, deadline
+expiry, invalid sink results and unknown commits. Disposable PostgreSQL tests
+prove concurrent consumers create one confirmation and one receipt, a failure
+between confirmation and receipt safely redelivers the same key, completed
+entries disappear from pending reads, and confirmation facts are append-only
+and foreign-key guarded.
