@@ -29,7 +29,7 @@ class PostgresConnectionPoolTests(GatewayRequests, unittest.TestCase):
         self.connections = []
         self.pool = SyntheticConnectionPool(self.connect, max_size=1, acquire_timeout=0.05)
         with self.pool.lease() as db:
-            apply_migrations(db)
+            apply_migrations(db, expected_schema=self.schema)
             db.execute(OPEN, (
                 "tenant-a", "station-1", "shift-1", "diesel", 100000,
                 "operator", "open-1",
