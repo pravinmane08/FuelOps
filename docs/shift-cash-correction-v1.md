@@ -1176,3 +1176,55 @@ concurrent idempotent markers, queue exclusion, foreign keys and append-only
 guards. Production session/gateway configuration, external routing/paging,
 retention/access controls, accounting/security review and UAT remain
 outstanding; only synthetic IDs and isolated schemas are used.
+
+
+## Synthetic authenticated global alert-review gateway
+
+The next bounded Security / Backend workstream composes the existing routed
+review queue with verified identity. The queue is **global**: its facts contain
+no tenant or station, so a station supervisor is not implicitly entitled to
+read or mark it. The opt-in gateway requires an explicitly configured
+synthetic reviewer tenant **and** actor, plus the verified `supervisor` role.
+The trusted configuration is not selected from request parameters or headers.
+This is a synthetic global service-account policy, not a production operator
+identity, station-scoped authorization model or external paging acknowledgement.
+
+`backend/postgres/reconciliation_review_gateway.py` exposes only:
+
+| Method | Path | Result |
+| --- | --- | --- |
+| GET | `/v1/reconciliation/alerts/review?limit=20` | 200 bounded pending queue |
+| POST | `/v1/reconciliation/alerts/review` | 201 new marker; 200 exact replay |
+
+GET accepts only an optional integer `limit` from 1–100 (default 20). POST
+requires the exact canonical routed entry returned by GET as JSON; it accepts
+no query, actor, tenant, station, caller-selected route or additional fields.
+Authentication and the explicit global reviewer policy run before query/body
+validation or connection acquisition. A missing/invalid verified identity is
+401; any other verified actor, tenant or role is 403. Unknown or mismatched
+entries fail closed; an ambiguous commit is not replayed or called success.
+The same request deadline bounds the existing review transaction and lease.
+The response contains only fixed event names, bounded queue entries or a
+boolean marker result. Telemetry classifies the route without raw path, claims,
+tokens, query, body, keys or driver details.
+
+```python
+from postgres.reconciliation_review_gateway import application
+
+app = application(
+    pool.lease, verifier, issuer, audience, synthetic_event_sink,
+    reviewer_tenant="synthetic-tenant", reviewer_actor="reviewer",
+)
+```
+
+Driver-independent contracts cover verified reviewer authorization before
+validation/acquisition, bounded query and canonical body validation,
+idempotency, ambiguous commits and secret-safe telemetry. Disposable
+PostgreSQL coverage proves a routed synthetic claim is visible only to the
+configured reviewer, is marked once and disappears from the pending queue.
+The marker still contains no reviewer identity and is not evidence that a
+person saw an alert. Production session/gateway configuration, external
+routing/paging, retention/deletion and access-control review, accounting and
+security review, browser/device UAT and deployment remain outstanding.
+Only synthetic claims, IDs and disposable schemas are used; no production
+connection, live data, merge or deployment is part of this slice.
