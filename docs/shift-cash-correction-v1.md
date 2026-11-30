@@ -818,3 +818,42 @@ transport cancellation, gateway/session configuration, monitoring, audit
 retention, accounting/security review and UAT remain outstanding. Only
 synthetic claims and disposable schemas are used; no production connection,
 live data, merge or deployment is part of this slice.
+
+
+## Read-only cross-worker synthetic reconciliation aggregation
+
+The next bounded monitoring boundary is a **synthetic, read-only** aggregation
+of the existing append-only reconciliation audit facts. The process-local
+monitor cannot see other workers; `SyntheticReconciliationAggregate` queries
+committed facts in the shared trusted schema instead. It is deliberately not
+wired into an HTTP route, scheduler, paging service or command response.
+
+```python
+from postgres.reconciliation_aggregate import SyntheticReconciliationAggregate
+
+aggregate = SyntheticReconciliationAggregate(
+    pool.lease, threshold=3, window_seconds=60,
+)
+candidates = aggregate.alerts(deadline=deadline)
+```
+
+The trusted configuration validates a threshold of 1–1000 and a window greater
+than zero and at most 3600 seconds. One deadline-bound read transaction uses
+PostgreSQL `transaction_timestamp()` and the existing observed-at index to
+count only committed `conflict`, `not_observed`, `unavailable` and
+`non_fresh` facts within the database-time window. `matched`, older and
+future facts do not count. Results are validated, deterministically ordered and
+saturated at the threshold; candidates contain only the fixed event name,
+outcome, threshold count and configured window. No request ID, key, tenant,
+station, actor, shift, amount, SQLSTATE or driver detail is selected or emitted.
+
+This closes the process-local visibility gap for **synthetic** shared audit
+facts only. Repeated observations may return the same candidate; no deduplication,
+durable delivery, routing, paging, retention, access control, production
+monitoring or production audit guarantee is implied. A failed read or expired
+deadline fails closed and cannot change a correction response. Driver-independent
+tests cover configuration, deadline-before-acquisition, fixed result validation,
+bounded output and read-only SQL; disposable PostgreSQL tests prove two separate
+synthetic worker sinks aggregate only committed in-window facts without exposing
+request identities. Only synthetic claims, IDs and isolated schemas are used;
+no production connection, live data, merge or deployment is part of this slice.
