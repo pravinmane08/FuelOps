@@ -1,8 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { createCorrectionClient, validateCorrection } from "./correction-read-client.mjs";
+import {
+  createCorrectionClient, outcomeMatchesExpectation, validateCorrection,
+  validateOutcomeExpectation,
+} from "./correction-read-client.mjs";
 import { createCorrectionPreview } from "./correction-preview.mjs";
+
+const expected = { corrected_collected_rupees: "60.00", reason: "cash_count_error" };
 
 const fact = {
   id: 1, close_id: 7, tenant: "synthetic-tenant", station: "station-a",
@@ -155,6 +160,19 @@ test("outcome lookup uses only the original key header and distinguishes not obs
   await assert.rejects(malformed.outcome("station-a", "shift-003", "fix-1"), /invalid_actor/);
 });
 
+test("outcome expectation is canonical, local and matches amount and reason", () => {
+  const snapshot = validateOutcomeExpectation(expected);
+  assert.deepEqual(snapshot, expected);
+  assert.ok(Object.isFrozen(snapshot));
+  assert.equal(outcomeMatchesExpectation(fact, snapshot), true);
+  assert.equal(outcomeMatchesExpectation({ ...fact, corrected_collected_rupees: "61.00" }, snapshot), false);
+  assert.equal(outcomeMatchesExpectation({ ...fact, reason: "entry_error" }, snapshot), false);
+  for (const amount of ["60", "60.0", "-1.00", "01.00", "1e2", "1000000000.00"])
+    assert.throws(() => validateOutcomeExpectation({ ...expected, corrected_collected_rupees: amount }), /invalid_money/);
+  assert.throws(() => validateOutcomeExpectation({ ...expected, reason: "free-text" }), /invalid_reason/);
+  assert.throws(() => validateOutcomeExpectation(undefined), /invalid_outcome_expectation/);
+});
+
 test("outcome observation is read-only, fail-closed and stale-safe", async () => {
   const events = [];
   let resolveOld;
@@ -173,17 +191,26 @@ test("outcome observation is read-only, fail-closed and stale-safe", async () =>
     },
   };
   const preview = createCorrectionPreview(client, view);
-  const old = preview.load("station-a", "shift-003", "old");
-  await preview.load("station-a", "shift-003", "fix-1");
+  const old = preview.load("station-a", "shift-003", "old", expected);
+  await preview.load("station-a", "shift-003", "fix-1", expected);
   resolveOld({ ...fact, id: 99 });
   await old;
   assert.deepEqual(events.filter(([kind]) => kind === "render"), [["render", 1]]);
-  await preview.load("station-a", "shift-003", "absent");
-  await preview.load("station-a", "shift-003", "conflict");
+  await preview.load("station-a", "shift-003", "absent", expected);
+  await preview.load("station-a", "shift-003", "conflict", expected);
+  const before = events.filter(([kind]) => kind === "render").length;
+  await preview.load("station-a", "shift-003", "fix-1", { ...expected, corrected_collected_rupees: "61.00" });
+  await preview.load("station-a", "shift-003", "fix-1", { ...expected, reason: "entry_error" });
+  assert.equal(events.filter(([kind]) => kind === "render").length, before);
+  await preview.load("station-a", "shift-003", "fix-1", { ...expected, corrected_collected_rupees: "60" });
   assert.ok(events.some(([kind, value]) => kind === "status" &&
     value === "Outcome not observed. Commit remains unknown."));
   assert.ok(events.some(([kind, value]) => kind === "status" &&
-    value === "Committed correction observed (read-only)."));
+    value === "Committed correction matches intended command (read-only)."));
+  assert.ok(events.some(([kind, value]) => kind === "status" &&
+    value === "Committed correction differs from intended command. No evidence is displayed."));
+  assert.ok(events.some(([kind, value]) => kind === "status" &&
+    value === "Correction preview unavailable. No evidence is displayed."));
   assert.ok(events.some(([kind, value]) => kind === "status" &&
     value === "Outcome key conflicts with this scope or actor."));
   assert.ok(!JSON.stringify(events).includes("secret"));
@@ -193,4 +220,11 @@ test("outcome observation is read-only, fail-closed and stale-safe", async () =>
   assert.match(keyTag, /autocomplete="off"/);
   assert.doesNotMatch(keyTag, /name=/);
   assert.match(html, /id="outcome-form"/);
+  for (const id of ["outcome-corrected", "outcome-reason"]) {
+    const start = html.indexOf('id="' + id + '"');
+    const tag = html.slice(start, html.indexOf(">", start));
+    assert.ok(start >= 0);
+    assert.match(tag, /required/);
+    assert.doesNotMatch(tag, /name=/);
+  }
 });

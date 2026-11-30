@@ -89,6 +89,8 @@ test("Chromium reads only scoped synthetic correction evidence", { timeout: 9000
     const read = page.getByRole("button", { name: "Read evidence" });
     const outcome = page.getByRole("button", { name: "Observe outcome" });
     const key = page.locator("#outcome-key");
+    const intendedCash = page.locator("#outcome-corrected");
+    const intendedReason = page.locator("#outcome-reason");
     const session = async (value) => {
       await context.clearCookies();
       if (value) await context.addCookies([{
@@ -177,13 +179,27 @@ test("Chromium reads only scoped synthetic correction evidence", { timeout: 9000
     // observe outcomes, while the verified original supervisor can.
     await session("viewer-session");
     await key.fill("fix-1");
+    await intendedCash.fill("600.00");
+    await intendedReason.selectOption("cash_count_error");
     await outcome.click();
     await status("Scope is not authorized.");
     await field("tenant", "—");
 
     await session("supervisor-session");
+    // A committed fact is not accepted as the intended command merely because
+    // its key and scope match. Both local comparison fields must match.
+    await intendedCash.fill("601.00");
     await outcome.click();
-    await status("Committed correction observed (read-only).");
+    await status("Committed correction differs from intended command. No evidence is displayed.");
+    await field("tenant", "—");
+    await intendedCash.fill("600.00");
+    await intendedReason.selectOption("entry_error");
+    await outcome.click();
+    await status("Committed correction differs from intended command. No evidence is displayed.");
+    await field("corrected", "—");
+    await intendedReason.selectOption("cash_count_error");
+    await outcome.click();
+    await status("Committed correction matches intended command (read-only).");
     await field("tenant", "tenant-a");
     await field("shift", "shift-1");
     await field("corrected", "₹600.00");
@@ -200,13 +216,19 @@ test("Chromium reads only scoped synthetic correction evidence", { timeout: 9000
     await key.fill("fix-1");
     await shift.fill("shift-2");
     assert.equal(await key.inputValue(), "");
+    assert.equal(await intendedCash.inputValue(), "");
+    assert.equal(await intendedReason.inputValue(), "");
     await key.fill("fix-1");
+    await intendedCash.fill("550.00");
+    await intendedReason.selectOption("entry_error");
     await outcome.click();
     await status("Outcome key conflicts with this scope or actor.");
     await field("tenant", "—");
 
     await shift.fill("shift-1");
     await key.fill("fix-1");
+    await intendedCash.fill("600.00");
+    await intendedReason.selectOption("cash_count_error");
     await session("other-supervisor-session");
     await outcome.click();
     await status("Outcome not observed. Commit remains unknown.");
@@ -223,13 +245,19 @@ test("Chromium reads only scoped synthetic correction evidence", { timeout: 9000
     await outcome.click();
     assert.equal(await page.locator("#outcome-key:invalid").count(), 1);
     assert.equal(requests.length, before);
+    await key.fill("fix-1");
+    await intendedCash.fill("600");
+    await outcome.click();
+    assert.equal(await page.locator("#outcome-corrected:invalid").count(), 1);
+    assert.equal(requests.length, before);
     assert.deepEqual(errors, []);
     assert.ok(requests.length >= 5);
     assert.ok(requests.every(({ method, url }) =>
       method === "GET" && new URL(url).origin === fixture.origin &&
       /\/correction(?:\/outcome)?$/.test(new URL(url).pathname)));
     assert.ok(requests.every(({ url }) => !url.includes("corrected_collected") &&
-      !url.includes("fix-1") && !url.includes("not-observed")));
+      !url.includes("fix-1") && !url.includes("not-observed") &&
+      !url.includes("600.00") && !url.includes("cash_count_error")));
     const outcomes = requests.filter(({ url }) => new URL(url).pathname.endsWith("/outcome"));
     assert.ok(outcomes.length >= 5);
     assert.ok(outcomes.every(({ key }) => ["fix-1", "not-observed"].includes(key)));

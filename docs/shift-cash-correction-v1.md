@@ -575,3 +575,29 @@ authorization before lease, header forwarding, no key in telemetry and no
 additional correction facts. Only synthetic keys, claims and disposable
 schemas are used. Production session configuration, automatic reconciliation,
 audit retention, accounting/security review and UAT remain outstanding.
+
+
+## Manual intended-command comparison in the synthetic outcome preview
+
+The outcome preview now requires the operator to enter the original command's
+**corrected collected cash** (canonical nonnegative fixed-point rupees, two
+fractional digits) and allowlisted **reason**, in addition to the original
+idempotency key and scope. These values are local comparison inputs, not API
+parameters, credentials, stored data or a new command. The browser sends only
+the existing key header on the same-origin GET.
+
+A committed fact is rendered as matching only when its corrected amount and
+reason exactly equal the intended command. A mismatch clears evidence and
+reports that the committed correction differs; it is not treated as successful
+recovery. Missing/invalid expectations, malformed facts, conflicts, absence,
+authentication/authorization failures and stale responses fail closed. Scope
+edits clear the key and both expectations; edits to any input invalidate prior
+evidence and cancel pending work. The original close, lifecycle, approval and
+stock remain separate and unchanged.
+
+Synthetic Node and Chromium contracts cover exact positive/negative amounts,
+amount/reason mismatch, invalid input, stale work, clearing, header-only key
+handling and GET-only behavior. This is explicit manual comparison, not
+automatic reconciliation, rollback inference, command replay, accounting review,
+production session configuration, audit retention or UAT. No live data,
+production connection, merge or deployment is part of this slice.

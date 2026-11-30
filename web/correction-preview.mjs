@@ -1,4 +1,6 @@
-import { createCorrectionClient } from "./correction-read-client.mjs";
+import {
+  createCorrectionClient, outcomeMatchesExpectation, validateOutcomeExpectation,
+} from "./correction-read-client.mjs";
 
 const byId = (id) => document.getElementById(id);
 const set = (id, value) => { byId(id).textContent = value; };
@@ -33,7 +35,7 @@ export function createCorrectionPreview(client, view) {
       view.clear();
       view.status("Select a scope to read evidence.");
     },
-    async load(station, shift, key) {
+    async load(station, shift, key, expectation) {
       const current = ++generation;
       if (controller) controller.abort();
       controller = new AbortController();
@@ -41,6 +43,9 @@ export function createCorrectionPreview(client, view) {
       view.clear();
       view.status(outcome ? "Observing correction outcome…" : "Loading correction evidence…");
       try {
+        // Snapshot the operator's intended command before awaiting the GET.
+        // It is local comparison evidence, never a request parameter.
+        const expected = outcome ? validateOutcomeExpectation(expectation) : null;
         const fact = outcome
           ? await client.outcome(station, shift, key, controller.signal)
           : await client.read(station, shift, controller.signal);
@@ -49,8 +54,12 @@ export function createCorrectionPreview(client, view) {
           view.status(outcome ? "Outcome not observed. Commit remains unknown." : "No correction recorded.");
           return;
         }
+        if (outcome && !outcomeMatchesExpectation(fact, expected)) {
+          view.status("Committed correction differs from intended command. No evidence is displayed.");
+          return;
+        }
         view.render(fact);
-        view.status(outcome ? "Committed correction observed (read-only)." :
+        view.status(outcome ? "Committed correction matches intended command (read-only)." :
           "Correction evidence recorded (read-only).");
       } catch (error) {
         if (current !== generation) return;
@@ -71,14 +80,16 @@ if (typeof document !== "undefined") {
   const preview = createCorrectionPreview(client, {
     clear, render, status: (value) => set("preview-status", value),
   });
-  // Editing scope or the original key clears old evidence and cancels pending
-  // work. A key must not silently carry into a different scope.
+  // Editing scope clears the original command inputs; editing any input clears
+  // old evidence and cancels pending work. Nothing silently carries to a new scope.
   for (const id of ["preview-station", "preview-shift"])
     byId(id).addEventListener("input", () => {
-      byId("outcome-key").value = "";
+      for (const field of ["outcome-key", "outcome-corrected", "outcome-reason"])
+        byId(field).value = "";
       preview.invalidate();
     });
-  byId("outcome-key").addEventListener("input", () => preview.invalidate());
+  for (const id of ["outcome-key", "outcome-corrected", "outcome-reason"])
+    byId(id).addEventListener("input", () => preview.invalidate());
   byId("correction-form").addEventListener("submit", (event) => {
     event.preventDefault();
     preview.load(byId("preview-station").value, byId("preview-shift").value);
@@ -86,6 +97,9 @@ if (typeof document !== "undefined") {
   byId("outcome-form").addEventListener("submit", (event) => {
     event.preventDefault();
     preview.load(byId("preview-station").value, byId("preview-shift").value,
-      byId("outcome-key").value);
+      byId("outcome-key").value, {
+        corrected_collected_rupees: byId("outcome-corrected").value,
+        reason: byId("outcome-reason").value,
+      });
   });
 }

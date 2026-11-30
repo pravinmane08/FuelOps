@@ -34,6 +34,25 @@ function utc(value) {
   return value;
 }
 
+// The operator supplies only the original command's corrected amount and
+// allowlisted reason for a read-only comparison. Neither value is transmitted.
+// Require the same canonical fixed-point representation as an observed fact.
+export function validateOutcomeExpectation(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    fail("invalid_outcome_expectation");
+  paise(value.corrected_collected_rupees);
+  if (!REASONS.has(value.reason)) fail("invalid_reason");
+  return Object.freeze({
+    corrected_collected_rupees: value.corrected_collected_rupees,
+    reason: value.reason,
+  });
+}
+
+export function outcomeMatchesExpectation(fact, expected) {
+  return fact.corrected_collected_rupees === expected.corrected_collected_rupees &&
+    fact.reason === expected.reason;
+}
+
 export function validateCorrection(value, station, shift) {
   if (value === null || typeof value !== "object" || Array.isArray(value))
     fail("invalid_correction");
