@@ -14,7 +14,9 @@ except ImportError:
     psycopg = None
 
 from identity_adapter import TokenVerificationError
+from postgres.correction_api import PostgresCorrectionStore
 from postgres.correction_gateway import application
+from stock_api import ApiError
 from postgres.migrate import apply_migrations
 from postgres.test_postgres_correction import OPEN, CLOSE
 
@@ -174,6 +176,122 @@ class CorrectionGatewayTests(GatewayRequests, unittest.TestCase):
     def test_configuration_rejects_missing_scope(self):
         with self.assertRaises(ValueError):
             application(None, verify, ISSUER, AUDIENCE, self.events.append)
+        with self.assertRaises(ValueError):
+            application(self.scope, verify, ISSUER, AUDIENCE, self.events.append,
+                        reconcile_unknown="yes")
+
+    def test_opt_in_reconciles_once_on_fresh_lease_without_replaying(self):
+        app = application(
+            self.scope, verify, ISSUER, AUDIENCE, self.events.append,
+            identity_clock=lambda: 1000, telemetry_clock=lambda: 10,
+            reconcile_unknown=True,
+        )
+        fact = {
+            "id": 1, "tenant": "tenant-a", "station": "station-1",
+            "shift_id": "shift-1", "original_collected_rupees": "590.00",
+            "corrected_collected_rupees": "600.00", "delta_rupees": "10.00",
+            "reason": "cash_count_error", "actor": "supervisor-a",
+            "created_at": "2026-11-30T10:00:00.000000Z",
+        }
+
+        def observe(store, principal, station, shift, key):
+            self.assertTrue(self.active)
+            self.assertEqual([kind for kind, _ in self.leases],
+                             ["open", "close", "open"])
+            self.assertIs(store.db, self.leases[-1][1])
+            self.assertEqual((principal.tenant, station, shift, key),
+                             ("tenant-a", "station-1", "shift-1", "fix-secret"))
+            return fact
+
+        with patch.object(PostgresCorrectionStore, "correct",
+                          side_effect=ApiError(503, "commit_outcome_unknown")) as command, \
+                patch.object(PostgresCorrectionStore, "outcome", autospec=True,
+                             side_effect=observe) as outcome:
+            response, body = self.request(
+                app, "POST", COMMAND, payload=self.payload(), key="fix-secret",
+            )
+        self.assertEqual((response[0], body), ("200 OK", fact))
+        self.assertEqual(command.call_count, 1)
+        self.assertEqual(outcome.call_count, 1)
+        self.assertEqual([kind for kind, _ in self.leases],
+                         ["open", "close", "open", "close"])
+        self.assertIsNot(self.leases[0][1], self.leases[2][1])
+        self.assertEqual((self.events[-1]["route"], self.events[-1]["outcome"]),
+                         ("shift.correct", "ok"))
+        self.assertNotIn("fix-secret", json.dumps(self.events))
+
+    def test_reconciliation_is_opt_in_and_fails_closed(self):
+        # The default preserves the explicit operator recovery contract.
+        with patch.object(PostgresCorrectionStore, "correct",
+                          side_effect=ApiError(503, "commit_outcome_unknown")), \
+                patch.object(PostgresCorrectionStore, "outcome") as outcome:
+            response, body = self.request(
+                self.app, "POST", COMMAND, payload=self.payload(), key="fix-secret",
+            )
+        self.assertEqual((response[0], body),
+                         ("503 Service Unavailable", {"error": "commit_outcome_unknown"}))
+        outcome.assert_not_called()
+        self.assertEqual(len(self.leases), 2)
+
+        app = application(
+            self.scope, verify, ISSUER, AUDIENCE, self.events.append,
+            identity_clock=lambda: 1000, reconcile_unknown=True,
+        )
+        for failure, expected in (
+            (ApiError(404, "correction_outcome_not_found"), "commit_outcome_unknown"),
+            (ApiError(503, "request_deadline_exceeded"), "commit_outcome_unknown"),
+            (RuntimeError("driver-secret-detail"), "commit_outcome_unknown"),
+            (ApiError(409, "idempotency_conflict"), "idempotency_conflict"),
+        ):
+            with self.subTest(expected=expected, failure=type(failure).__name__):
+                self.leases.clear()
+                with patch.object(PostgresCorrectionStore, "correct",
+                                  side_effect=ApiError(503, "commit_outcome_unknown")) as command, \
+                        patch.object(PostgresCorrectionStore, "outcome",
+                                     side_effect=failure) as outcome:
+                    response, body = self.request(
+                        app, "POST", COMMAND, payload=self.payload(), key="fix-secret",
+                    )
+                status = "409 Conflict" if expected == "idempotency_conflict" else "503 Service Unavailable"
+                self.assertEqual((response[0], body), (status, {"error": expected}))
+                self.assertEqual((command.call_count, outcome.call_count), (1, 1))
+                self.assertEqual([kind for kind, _ in self.leases],
+                                 ["open", "close", "open", "close"])
+                self.assertNotIn("secret", json.dumps(self.events))
+
+    def test_reconciliation_rejects_mismatched_fact_and_same_connection(self):
+        app = application(
+            self.scope, verify, ISSUER, AUDIENCE, self.events.append,
+            identity_clock=lambda: 1000, reconcile_unknown=True,
+        )
+        with patch.object(PostgresCorrectionStore, "correct",
+                          side_effect=ApiError(503, "commit_outcome_unknown")), \
+                patch.object(PostgresCorrectionStore, "outcome", return_value={
+                    "corrected_collected_rupees": "601.00", "reason": "cash_count_error",
+                }):
+            response, body = self.request(
+                app, "POST", COMMAND, payload=self.payload(), key="fix-secret",
+            )
+        self.assertEqual((response[0], body),
+                         ("409 Conflict", {"error": "idempotency_conflict"}))
+
+        shared = object()
+        @contextmanager
+        def same_scope(*, deadline=None):
+            yield shared
+        app = application(
+            same_scope, verify, ISSUER, AUDIENCE, self.events.append,
+            identity_clock=lambda: 1000, reconcile_unknown=True,
+        )
+        with patch.object(PostgresCorrectionStore, "correct",
+                          side_effect=ApiError(503, "commit_outcome_unknown")), \
+                patch.object(PostgresCorrectionStore, "outcome") as outcome:
+            response, body = self.request(
+                app, "POST", COMMAND, payload=self.payload(), key="fix-secret",
+            )
+        self.assertEqual((response[0], body),
+                         ("503 Service Unavailable", {"error": "commit_outcome_unknown"}))
+        outcome.assert_not_called()
 
 
 @unittest.skipUnless(ENABLED, "set FUELOPS_POSTGRES_DSN to a disposable synthetic PostgreSQL database")
@@ -256,6 +374,65 @@ class PostgresCorrectionGatewayTests(GatewayRequests, unittest.TestCase):
                          ["shift.correct", "shift.correct",
                           "shift.correction", "shift.correction_outcome", "shift.correct"])
         self.assertNotIn("secret", json.dumps(self.events))
+
+    def test_real_lost_acknowledgement_reconciles_on_fresh_connection(self):
+        from contextlib import contextmanager
+
+        class LostCommitAcknowledgement:
+            def __init__(self, connection):
+                self.connection = connection
+                self.info = connection.info
+
+            def execute(self, query, params=None):
+                return self.connection.execute(query, params)
+
+            def cancel_safe(self, *, timeout):
+                return self.connection.cancel_safe(timeout=timeout)
+
+            def close(self):
+                self.connection.close()
+
+            @contextmanager
+            def transaction(self):
+                with self.connection.transaction():
+                    yield
+                error = RuntimeError("synthetic transport secret")
+                error.sqlstate = "08006"
+                raise error
+
+        leases = []
+        @contextmanager
+        def scope(*, deadline=None):
+            conn = self.connect()
+            leases.append(("open", conn.info.backend_pid, conn))
+            try:
+                yield LostCommitAcknowledgement(conn) if len(leases) == 1 else conn
+            finally:
+                conn.close()
+                leases.append(("close", conn.info.backend_pid, conn))
+
+        app = application(
+            scope, verify, ISSUER, AUDIENCE, self.events.append,
+            identity_clock=lambda: 1000, reconcile_unknown=True,
+        )
+        response, fact = self.request(
+            app, "POST", COMMAND, payload=self.payload(), key="fix-1",
+        )
+        self.assertEqual(response[0], "200 OK")
+        self.assertEqual((fact["corrected_collected_rupees"], fact["reason"]),
+                         ("600.00", "cash_count_error"))
+        self.assertEqual([kind for kind, _, _ in leases],
+                         ["open", "close", "open", "close"])
+        self.assertNotEqual(leases[0][1], leases[2][1])
+        self.assertTrue(all(conn.closed for _, _, conn in leases))
+        self.assertEqual(self.db.execute(
+            "SELECT count(*) FROM fuelops_shift_cash_correction"
+        ).fetchone()[0], 1)
+        self.db.commit()
+        self.assertEqual((self.events[-1]["route"], self.events[-1]["status"]),
+                         ("shift.correct", 200))
+        self.assertNotIn("fix-1", json.dumps(self.events))
+        self.assertNotIn("transport secret", json.dumps(self.events))
 
 
 if __name__ == "__main__":

@@ -601,3 +601,41 @@ handling and GET-only behavior. This is explicit manual comparison, not
 automatic reconciliation, rollback inference, command replay, accounting review,
 production session configuration, audit retention or UAT. No live data,
 production connection, merge or deployment is part of this slice.
+
+
+## One-shot synthetic read-only reconciliation after an unknown commit
+
+The verified PostgreSQL correction gateway now offers an **opt-in synthetic**
+`reconcile_unknown=True` composition for the next documented recovery
+boundary. The default remains the explicit 503 `commit_outcome_unknown`
+contract. This is not automatic command retry or a production reconciliation
+service.
+
+When (and only when) a validated correction command loses its COMMIT
+acknowledgement, the gateway lets the original lease exit and discard the
+closed connection, then makes **one** read-only outcome observation on a fresh
+trusted lease under the same request deadline and verified principal. It
+never replays the POST, takes the command lock, cancels COMMIT, issues a new
+key, or infers rollback. A committed fact is returned as 200 only when its
+scoped shift, actor, corrected amount and reason match the original validated
+command. A conflicting key/fingerprint returns 409 `idempotency_conflict`.
+Absence, deadline/capacity/connection failure, or a non-fresh lease remains
+503 `commit_outcome_unknown`; no driver details or key are exposed.
+
+```python
+app = correction_gateway.application(
+    pool.lease, verifier, issuer, audience, emit,
+    reconcile_unknown=True,
+)
+```
+
+Driver-independent gateway tests prove opt-in behavior, release-before-fresh
+acquisition, one command/one observation, matching and mismatched fingerprints,
+absence/failure semantics, same-connection rejection and secret-safe telemetry.
+The disposable PostgreSQL test commits one synthetic correction, injects a
+lost acknowledgement, observes it on a distinct backend connection and proves
+exactly one fact exists. Only synthetic claims and isolated schemas are used.
+Production reconciliation orchestration, transport/commit cancellation,
+monitoring, session/gateway configuration, audit retention, accounting/security
+review and UAT remain outstanding. No production connection, live data, merge
+or deployment is part of this slice.

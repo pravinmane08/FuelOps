@@ -14,6 +14,21 @@ from stock_api import (
 )
 
 
+class CommitOutcomeUnknown(Exception):
+    """Validated command fingerprint for an ambiguous commit, never a response.
+
+    The gateway may use this only after the command lease has exited. Keep the
+    key out of the exception message and never log or serialize this object.
+    """
+
+    def __init__(self, shift_id, corrected, reason, key):
+        super().__init__("commit_outcome_unknown")
+        self.shift_id = shift_id
+        self.corrected = corrected
+        self.reason = reason
+        self.key = key
+
+
 class PostgresCorrectionStore:
     """One append-only correction per close, serialized by the station lock."""
 
@@ -186,7 +201,7 @@ def error_response(start_response, exc):
     return json_response(start_response, statuses[exc.status], {"error": exc.code})
 
 
-def application(connection, *, deadline=None):
+def application(connection, *, deadline=None, defer_commit_unknown=False):
     """WSGI adapter for only the PostgreSQL correction command/read/outcome routes.
 
     This deliberately does not fall through to the SQLite application. The
@@ -201,10 +216,18 @@ def application(connection, *, deadline=None):
             principal = environ.get("fuelops.principal")
             authorize(principal, station, permission)
             if action == "correct":
-                result, created = store.correct(
-                    principal, station, read_payload(environ),
-                    environ.get("HTTP_IDEMPOTENCY_KEY"),
-                )
+                payload = read_payload(environ)
+                key = environ.get("HTTP_IDEMPOTENCY_KEY")
+                try:
+                    result, created = store.correct(principal, station, payload, key)
+                except ApiError as exc:
+                    if defer_commit_unknown and exc.code == "commit_outcome_unknown":
+                        # The command already passed this validation before
+                        # entering its transaction. Preserve only the validated
+                        # fingerprint for a fresh-lease, read-only observation.
+                        shift, corrected, reason, key = store._validate(payload, key)
+                        raise CommitOutcomeUnknown(shift, corrected, reason, key) from None
+                    raise
                 return json_response(
                     start_response, "201 Created" if created else "200 OK", result,
                 )
