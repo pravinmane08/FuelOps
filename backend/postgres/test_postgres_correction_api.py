@@ -226,12 +226,12 @@ class PostgresCorrectionApiTests(unittest.TestCase):
         # after the correction statement and transaction body have completed.
         self.db.execute("""
             CREATE FUNCTION fuelops_delay_correction_commit()
-            RETURNS trigger LANGUAGE plpgsql AS $
+            RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
                 PERFORM pg_sleep(8);
                 RETURN NEW;
             END;
-            $;
+            $$;
             CREATE CONSTRAINT TRIGGER fuelops_delay_correction_commit
             AFTER INSERT ON fuelops_shift_cash_correction
             DEFERRABLE INITIALLY DEFERRED
