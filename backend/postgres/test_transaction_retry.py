@@ -25,6 +25,9 @@ class FakeConnection:
         self.entries = 0
         self.settings = []
 
+    def cancel_safe(self, *, timeout):
+        self.cancel_timeout = timeout
+
     def execute(self, query, params):
         self.setting_status = self.info.transaction_status.name
         self.settings.append((query, params))

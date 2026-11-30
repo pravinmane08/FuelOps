@@ -6,6 +6,7 @@ No connection/transport error is retried: its commit outcome may be ambiguous.
 """
 import time
 
+from postgres.deadline_cancellation import cancel_at_deadline
 from stock_api import ApiError
 
 RETRYABLE_SQLSTATES = frozenset(("40001", "40P01"))
@@ -64,11 +65,14 @@ def run_command_transaction(connection, operation, *, sleep=time.sleep, deadline
         try:
             _check_deadline(deadline)
             with connection.transaction():
-                _set_local_timeouts(connection, deadline)
-                _check_deadline(deadline)
-                result = operation()
-                # Check before commit, not after a successful commit.
-                _check_deadline(deadline)
+                # The watchdog is joined before commit. A fired cancellation
+                # rolls back; it can never target a subsequent pooled lease.
+                with cancel_at_deadline(connection, deadline):
+                    _set_local_timeouts(connection, deadline)
+                    _check_deadline(deadline)
+                    result = operation()
+                    # Check before commit, not after a successful commit.
+                    _check_deadline(deadline)
                 return result
         except Exception as exc:
             _raise_timeout(exc)
@@ -89,10 +93,11 @@ def run_read_transaction(connection, operation, *, deadline=None):
     try:
         _check_deadline(deadline)
         with connection.transaction():
-            _set_local_timeouts(connection, deadline)
-            _check_deadline(deadline)
-            result = operation()
-            _check_deadline(deadline)
+            with cancel_at_deadline(connection, deadline):
+                _set_local_timeouts(connection, deadline)
+                _check_deadline(deadline)
+                result = operation()
+                _check_deadline(deadline)
             return result
     except Exception as exc:
         _raise_timeout(exc)

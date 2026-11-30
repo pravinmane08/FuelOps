@@ -439,3 +439,33 @@ deadline propagation, connection/transport cancellation, sizing, monitoring,
 session/gateway configuration, audit retention, accounting/security review
 and UAT remain open. No production connection, credentials, merge or
 deployment is part of this slice.
+
+
+## Deadline-triggered SQL cancellation (synthetic)
+
+The next boundary after bounded connection establishment is cancellation of
+a blocking **statement** within a correction transaction. When a trusted
+request deadline is present, `backend/postgres/deadline_cancellation.py`
+starts one watchdog for the transaction's SQL work. At expiry it invokes
+psycopg's thread-safe `cancel_safe(timeout=1.0)`. The watchdog is cancelled
+and joined before the transaction context can commit or the connection lease
+can be released. If it fires, the transaction fails closed with 503
+`request_deadline_exceeded` and rolls back; the cancellation is never retried.
+No watchdog is used without a deadline.
+
+This is deliberately **not** a hard connection, commit or transport deadline.
+Connection establishment remains separately bounded; commit is not cancelled
+because its outcome can be ambiguous. A failed cancellation or broken
+transport may still delay return until the driver unblocks. No late watchdog
+may target a subsequent transaction or pooled lease. Existing SQLSTATE timeout
+mapping and retry allowlist remain unchanged.
+
+Driver-independent tests exercise cancellation, rollback, no late cancellation
+and no retry. A disposable PostgreSQL test deliberately lengthens the
+transaction-local statement timeout, blocks in `pg_sleep`, and proves the
+request watchdog cancels the server statement, returns 503, leaves no
+correction and permits an explicit subsequent command. Only synthetic facts
+and isolated schemas are used. Production transport cancellation, deadline
+propagation, monitoring, session/gateway configuration, audit retention,
+accounting/security review and UAT remain open. No production connection,
+credentials, merge or deployment is part of this slice.

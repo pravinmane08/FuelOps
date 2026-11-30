@@ -19,6 +19,7 @@ except ImportError:
 
 from postgres.correction_api import application
 from postgres.migrate import apply_migrations
+from postgres.request_deadline import RequestDeadline
 from postgres.test_postgres_correction import OPEN, CLOSE, APPROVE, CORRECT
 from stock_api import Principal
 
@@ -249,6 +250,50 @@ class PostgresCorrectionApiTests(unittest.TestCase):
         ).fetchone()[0], 0)
         self.db.commit()
         self.assertEqual(self.command(app)[0], "201 Created")
+
+    def test_request_deadline_cancels_blocking_statement_before_commit(self):
+        self.seed_close()
+
+        class SlowStatement:
+            """Hold a real server statement beyond the request budget."""
+            def __init__(self, connection):
+                self.connection = connection
+                self.info = connection.info
+                self.injected = False
+                self.cancel_calls = 0
+
+            def transaction(self):
+                return self.connection.transaction()
+
+            def cancel_safe(self, *, timeout):
+                self.cancel_calls += 1
+                return self.connection.cancel_safe(timeout=timeout)
+
+            def execute(self, query, params=None):
+                if not self.injected and "fuelops_lock_station" in query:
+                    self.injected = True
+                    # Isolate the watchdog from the normal statement timeout.
+                    self.connection.execute(
+                        "SELECT set_config('statement_timeout', '8000ms', true)"
+                    )
+                    self.connection.execute("SELECT pg_sleep(8)")
+                return self.connection.execute(query, params)
+
+        connection = SlowStatement(self.db)
+        app = application(connection, deadline=RequestDeadline(2))
+        started = time.monotonic()
+        self.assertEqual(self.command(app), (
+            "503 Service Unavailable", {"error": "request_deadline_exceeded"},
+        ))
+        self.assertLess(time.monotonic() - started, 6)
+        self.assertEqual(connection.cancel_calls, 1)
+        self.assertEqual(self.db.info.transaction_status.name, "IDLE")
+        self.assertEqual(self.db.execute(
+            "SELECT count(*) FROM fuelops_shift_cash_correction"
+        ).fetchone()[0], 0)
+        self.db.commit()
+        # The watchdog was joined before rollback/lease reuse.
+        self.assertEqual(self.command(application(self.db))[0], "201 Created")
 
     def test_waiting_exact_replay_observes_committed_fact(self):
         self.seed_close()
