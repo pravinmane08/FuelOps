@@ -146,7 +146,8 @@ class RouteTests(unittest.TestCase):
         transaction.assert_called_once()
         self.assertEqual(outbox.acks, [])
 
-        expired = RequestDeadline(0, clock=lambda: 1)
+        ticks = iter((1, 2))
+        expired = RequestDeadline(1, clock=ticks.__next__)
         with self.assertRaisesRegex(ApiError, "request_deadline_exceeded"):
             sink.deliver(ENTRY, deadline=expired)
 
