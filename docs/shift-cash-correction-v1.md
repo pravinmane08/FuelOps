@@ -910,3 +910,55 @@ IDs and isolated schemas are used; production monitoring/routing, audit
 retention/access controls, session/gateway configuration, accounting/security
 review and UAT remain outstanding. No production connection, live data,
 merge or deployment is part of this slice.
+
+
+## Synthetic durable alert handoff and explicit receipt
+
+The next bounded monitoring boundary is an **opt-in synthetic durable
+handoff**, not production delivery. Migration `0006_reconciliation_alert_outbox.sql`
+adds an append-only outbox keyed by the existing claim's
+`(outcome, window_seconds, window_start)`. An AFTER INSERT trigger enqueues
+the claim in the **same transaction**; the migration also backfills existing
+claims. A rolled-back claim cannot leave an outbox entry, and a committed claim
+cannot be lost merely because its acknowledgement or consumer failed.
+
+`backend/postgres/reconciliation_outbox.py` exposes a trusted, deadline-bound
+`pending()` read and an explicit `acknowledge()` command. A pending entry
+contains only the fixed event name, adverse outcome, threshold count, integer
+window and canonical UTC window start. The composite key is stable for
+synthetic consumer idempotency. Reads are bounded to 1–100 entries and ordered
+by window start, window size and outcome. Multiple consumers can observe the
+same pending entry; **read is not a reservation**. Only after its own
+synthetic sink confirms receipt should a consumer append the receipt.
+Identical acknowledgements are no-ops; an unknown key or mismatched threshold
+is rejected. The receipt is append-only and unique per outbox key.
+
+```python
+from postgres.reconciliation_outbox import SyntheticReconciliationAlertOutbox
+
+outbox = SyntheticReconciliationAlertOutbox(pool.lease)
+for entry in outbox.pending(deadline=deadline, limit=20):
+    # A real consumer would first confirm its own idempotent sink.
+    # This reference does not route, page, send or schedule anything.
+    outbox.acknowledge(entry, deadline=deadline)
+```
+
+The example acknowledgement represents an explicitly confirmed **synthetic**
+consumer action, not an external delivery guarantee. A crash before receipt
+leaves the entry pending; a crash after sink confirmation but before receipt
+can redeliver it. An ambiguous receipt commit is not replayed or interpreted
+as delivery by this boundary. There is no automatic retry of a correction,
+no gateway/HTTP route, no external sink, no scheduler, no retention/deletion
+policy, no access-control or production monitoring claim. No request ID,
+key, tenant, station, actor, shift, amount, SQLSTATE or driver detail is
+selected or emitted. The same request deadline bounds acquisition and SQL.
+
+Driver-independent contracts cover configuration, bounded reads, strict entry
+and result validation, stable secret-safe output, idempotent receipts, unknown
+keys, expiry before acquisition and ambiguous commits. Disposable PostgreSQL
+tests prove atomic claim/outbox creation, rollback, repeated pending reads,
+concurrent idempotent acknowledgement, receipt exclusion, foreign keys and
+append-only guards. Only synthetic IDs and isolated schemas are used; production
+routing, retention/access controls, session/gateway configuration,
+accounting/security review and UAT remain outstanding. No live data,
+production connection, merge or deployment is part of this slice.
