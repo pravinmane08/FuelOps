@@ -68,7 +68,7 @@ class CorrectionOutcomeTests(unittest.TestCase):
             "404 Not Found", {"error": "correction_outcome_not_found"},
         ))
         self.assertEqual(request(db, key=None)[1]["error"], "invalid_idempotency_key")
-        viewer = Principal("tenant-a", "viewer-a", "viewer", frozenset(("station-1",))
+        viewer = Principal("tenant-a", "viewer-a", "viewer", frozenset(("station-1",)))
         before = len(db.calls)
         self.assertEqual(request(db, principal=viewer)[0], "403 Forbidden")
         self.assertEqual(request(db, method="POST")[0], "405 Method Not Allowed")
