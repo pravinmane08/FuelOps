@@ -29,9 +29,6 @@ VIEWER = Principal(
 OTHER_TENANT = Principal(
     "tenant-b", "supervisor-b", "supervisor", frozenset(("station-1",)),
 )
-OTHER_STATION = Principal(
-    "tenant-a", "supervisor-a", "supervisor", frozenset(("station-2",)),
-)
 
 OPEN = """INSERT INTO fuelops_shift_open
     (tenant, station, shift_id, product, opening_milli, actor, idempotency_key)
@@ -139,6 +136,7 @@ class PostgresDashboardReadTests(unittest.TestCase):
         before = self.db.execute(
             "SELECT count(*) FROM fuelops_stock_movement",
         ).fetchone()[0]
+        self.db.commit()
         status, first = self.request(
             self.app, "GET", "/v1/stations/station-1/movements",
             query="product=diesel&limit=2",
@@ -221,7 +219,7 @@ class PostgresDashboardReadTests(unittest.TestCase):
         self.assertEqual((status, body["error"]), ("401 Unauthorized", "authentication_required"))
         status, body = self.request(
             self.app, "GET", "/v1/stations/station-2/movements",
-            principal=OTHER_STATION, query="product=bad%2Fid",
+            principal=VIEWER, query="product=bad%2Fid",
         )
         self.assertEqual((status, body["error"]), ("403 Forbidden", "station_forbidden"))
         for query in (
