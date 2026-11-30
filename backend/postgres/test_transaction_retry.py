@@ -24,6 +24,11 @@ class FakeConnection:
         self.commit_states = list(commit_states)
         self.entries = 0
         self.settings = []
+        self.closed = False
+        self.broken = False
+
+    def close(self):
+        self.closed = True
 
     def cancel_safe(self, *, timeout):
         self.cancel_timeout = timeout
@@ -41,6 +46,8 @@ class FakeConnection:
             if self.commit_states:
                 state = self.commit_states.pop(0)
                 if state:
+                    if isinstance(state, BaseException):
+                        raise state
                     raise SqlStateError(state)
         finally:
             self.info.transaction_status = SimpleNamespace(name="IDLE")
@@ -78,6 +85,41 @@ class CommandTransactionTests(unittest.TestCase):
         self.assertEqual(calls, ["attempt", "attempt"])
         self.assertEqual(db.entries, 2)
         self.assertEqual(delays, [0.01])
+
+    def test_ambiguous_commit_is_not_retried_and_discards_connection(self):
+        for error in (SqlStateError("08006"), OSError("synthetic driver secret")):
+            with self.subTest(error=type(error).__name__):
+                db = FakeConnection(commit_states=(error,))
+                if isinstance(error, OSError):
+                    db.broken = True
+                calls, delays = [], []
+                with self.assertRaises(ApiError) as caught:
+                    run_command_transaction(
+                        db, lambda: calls.append("command") or "fact",
+                        sleep=delays.append,
+                    )
+                self.assertEqual((caught.exception.status, caught.exception.code),
+                                 (503, "commit_outcome_unknown"))
+                self.assertEqual(calls, ["command"])
+                self.assertEqual(delays, [])
+                self.assertEqual(db.entries, 1)
+                self.assertTrue(db.closed)
+                self.assertNotIn("secret", str(caught.exception))
+
+    def test_transport_error_before_commit_is_not_misclassified(self):
+        db = FakeConnection()
+        with self.assertRaises(SqlStateError):
+            run_command_transaction(db, lambda: (_ for _ in ()).throw(
+                SqlStateError("08006")))
+        self.assertEqual(db.entries, 1)
+        self.assertFalse(db.closed)
+
+    def test_non_transport_commit_error_is_not_ambiguous(self):
+        db = FakeConnection(commit_states=("23505",))
+        with self.assertRaises(SqlStateError):
+            run_command_transaction(db, lambda: "fact")
+        self.assertFalse(db.closed)
+        self.assertEqual(db.entries, 1)
 
     def test_exhaustion_is_bounded_and_does_not_expose_driver_error(self):
         db = FakeConnection()

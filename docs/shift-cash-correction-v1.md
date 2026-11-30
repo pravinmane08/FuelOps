@@ -469,3 +469,39 @@ and isolated schemas are used. Production transport cancellation, deadline
 propagation, monitoring, session/gateway configuration, audit retention,
 accounting/security review and UAT remain open. No production connection,
 credentials, merge or deployment is part of this slice.
+
+
+## Explicit recovery from an ambiguous commit (synthetic)
+
+The next correction boundary is **unknown commit outcome**, not automatic
+transport retry or cancellation. A command body may finish and PostgreSQL may
+commit, while the client loses the COMMIT acknowledgement. The adapter cannot
+safely report either success or rollback from that observation.
+
+`run_command_transaction` distinguishes the transaction-exit/commit phase
+from statement execution. A SQLSTATE class `08` or a driver failure that
+leaves the connection broken, closed or UNKNOWN during that phase closes the
+connection and returns 503 `commit_outcome_unknown` without driver details.
+It does **not** retry the command, cancel COMMIT, infer a rollback, or issue a
+new idempotency key. Serialization/deadlock aborts remain the only automatic
+retry cases; statement/lock timeouts retain their existing mapping.
+
+Recovery is an explicit operator/client action: acquire a fresh trusted
+connection and replay the **identical** station, shift, payload, actor and
+`Idempotency-Key`. If the original commit succeeded, the station lock and
+idempotency record return the original fact (200), including after approval;
+if it did not, the normal lifecycle checks determine whether a new fact can be
+created (201). A changed payload/actor with the same key remains 409. Never
+blindly retry with a new key or treat 503 as proof of rollback. If the
+connection remains unavailable, the outcome remains unknown.
+
+Driver-independent tests prove commit-phase classification, no retry, no
+driver-detail exposure and connection disposal, while pre-commit transport
+errors and non-transport commit errors are not mislabeled. A disposable
+PostgreSQL test commits one synthetic correction, injects a lost
+acknowledgement after the real commit, verifies the 503 and closed connection,
+then explicitly replays on a fresh connection and observes exactly one fact.
+This is a synthetic recovery contract, not production transport cancellation,
+automatic reconciliation, accounting approval, monitoring, session/gateway
+configuration, audit retention, UAT or deployment. No production connection,
+credentials or live data are used.

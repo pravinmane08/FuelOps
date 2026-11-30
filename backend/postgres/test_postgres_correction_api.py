@@ -3,6 +3,7 @@
 Use only an explicitly configured disposable database. Each test owns an
 isolated schema and drops it afterwards. No production connection is supplied.
 """
+from contextlib import contextmanager
 from io import BytesIO
 import json
 import os
@@ -294,6 +295,48 @@ class PostgresCorrectionApiTests(unittest.TestCase):
         self.db.commit()
         # The watchdog was joined before rollback/lease reuse.
         self.assertEqual(self.command(application(self.db))[0], "201 Created")
+
+    def test_lost_commit_acknowledgement_requires_explicit_exact_replay(self):
+        self.seed_close()
+
+        class LostCommitAcknowledgement:
+            """Commit on the server, then simulate a lost transport acknowledgement."""
+            def __init__(self, connection):
+                self.connection = connection
+                self.info = connection.info
+
+            def execute(self, query, params=None):
+                return self.connection.execute(query, params)
+
+            def close(self):
+                self.connection.close()
+
+            @contextmanager
+            def transaction(self):
+                with self.connection.transaction():
+                    yield
+                error = RuntimeError("synthetic transport secret")
+                error.sqlstate = "08006"
+                raise error
+
+        lost = LostCommitAcknowledgement(self.db)
+        self.assertEqual(self.command(application(lost)), (
+            "503 Service Unavailable", {"error": "commit_outcome_unknown"},
+        ))
+        self.assertTrue(self.db.closed)
+        # The first COMMIT actually succeeded. Resolve the ambiguity only by
+        # explicitly replaying the identical key/payload/actor on a fresh lease.
+        self.db = self.connect()
+        app = application(self.db)
+        status, fact = self.command(app)
+        self.assertEqual(status, "200 OK")
+        self.assertEqual(fact["corrected_collected_rupees"], "600.00")
+        self.assertEqual(self.command(app, self.payload(amount="601.00"))[1]["error"],
+                         "idempotency_conflict")
+        self.assertEqual(self.db.execute(
+            "SELECT count(*) FROM fuelops_shift_cash_correction"
+        ).fetchone()[0], 1)
+        self.db.commit()
 
     def test_waiting_exact_replay_observes_committed_fact(self):
         self.seed_close()

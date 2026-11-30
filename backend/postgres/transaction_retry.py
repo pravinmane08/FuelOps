@@ -2,7 +2,9 @@
 
 Only PostgreSQL transaction-abort SQLSTATEs are retryable. The caller must
 supply an idle connection so each attempt owns a top-level transaction.
-No connection/transport error is retried: its commit outcome may be ambiguous.
+No connection/transport error is retried. A lost commit acknowledgement is
+reported as an unknown outcome and the connection is discarded; only an
+explicit same-key replay on a fresh connection may resolve it.
 """
 import time
 
@@ -52,6 +54,31 @@ def _raise_timeout(exc):
         raise ApiError(503, code) from None
 
 
+def _commit_outcome_unknown(connection, exc):
+    """Classify only transport loss while exiting a completed command body.
+
+    A PostgreSQL connection exception (SQLSTATE class 08), or a driver error
+    that leaves the connection broken/closed/UNKNOWN, cannot prove whether
+    COMMIT reached the server. Other commit errors retain their own policy.
+    """
+    state = getattr(exc, "sqlstate", None)
+    if isinstance(state, str):
+        return state.startswith("08")
+    info = getattr(connection, "info", None)
+    status = getattr(getattr(info, "transaction_status", None), "name", None)
+    return (bool(getattr(connection, "closed", False)) or
+            bool(getattr(connection, "broken", False)) or status == "UNKNOWN")
+
+
+def _discard_ambiguous_connection(connection):
+    # Never return a possibly committed/broken session to a lease provider.
+    # Closing is best effort; a real psycopg connection becomes closed/broken.
+    try:
+        connection.close()
+    except Exception:
+        pass
+
+
 def run_command_transaction(connection, operation, *, sleep=time.sleep, deadline=None):
     """Run an idempotent command in a fresh, bounded transaction per attempt.
 
@@ -62,6 +89,7 @@ def run_command_transaction(connection, operation, *, sleep=time.sleep, deadline
     """
     _require_idle(connection)
     for attempt in range(MAX_ATTEMPTS):
+        commit_pending = False
         try:
             _check_deadline(deadline)
             with connection.transaction():
@@ -73,9 +101,15 @@ def run_command_transaction(connection, operation, *, sleep=time.sleep, deadline
                     result = operation()
                     # Check before commit, not after a successful commit.
                     _check_deadline(deadline)
-                return result
+                # The body completed; the transaction context now owns COMMIT.
+                commit_pending = True
+            return result
         except Exception as exc:
             _raise_timeout(exc)
+            if (commit_pending and
+                    _commit_outcome_unknown(connection, exc)):
+                _discard_ambiguous_connection(connection)
+                raise ApiError(503, "commit_outcome_unknown") from None
             if getattr(exc, "sqlstate", None) not in RETRYABLE_SQLSTATES:
                 raise
             if attempt + 1 == MAX_ATTEMPTS:
