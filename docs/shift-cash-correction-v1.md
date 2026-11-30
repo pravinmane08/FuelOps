@@ -1131,3 +1131,48 @@ leaves committed claims pending, a later explicit run drains them exactly once,
 and a repeated run is empty. Production session/gateway configuration,
 retention/access controls, external routing/paging, accounting/security review
 and UAT remain outstanding.
+
+
+## Synthetic routed-alert review queue and explicit review marker
+
+The next bounded monitoring workstream is an **opt-in synthetic review
+boundary** after fixed-policy routing. It does not implement external paging,
+a production operator workflow, identity, scheduling or access control.
+Migration `0009_reconciliation_alert_review.sql` adds an append-only review
+marker with a foreign key to the existing route fact. A review cannot precede
+a committed route, and there is at most one marker per outcome/window key.
+
+`backend/postgres/reconciliation_review.py` exposes a bounded, deadline-bound
+`pending()` read of unreviewed route facts and an explicit `review()` command.
+The read returns the canonical outbox key, threshold and fixed route; it does
+not reserve work. The command validates the exact entry and fixed outcome-to-route
+policy before acquiring a connection. An identical marker is a no-op; an unknown
+key, mismatched threshold/route, invalid result, expiry or ambiguous commit
+fails closed. The same deadline bounds acquisition and SQL. A later explicit
+read can observe whether an ambiguous marker committed; it is never replayed
+automatically or interpreted as external delivery.
+
+```python
+from postgres.reconciliation_review import SyntheticReconciliationAlertReview
+
+review = SyntheticReconciliationAlertReview(pool.lease)
+for entry in review.pending(deadline=deadline, limit=20):
+    # A synthetic reviewer explicitly records the fixed route/key only.
+    review.review(entry, deadline=deadline)
+```
+
+The review marker contains only the fixed outcome/window key and database
+review timestamp. No request ID, idempotency key, tenant, station, actor,
+shift, amount, SQLSTATE, driver detail, address or caller-selected destination
+is selected or stored. It is not proof a person saw an alert, an external
+receipt, a production retention/deletion policy, or a substitute for security
+review. No correction response, HTTP route, background loop, production
+connection, live data, merge or deployment is introduced.
+
+Driver-independent contracts cover limit and exact-key validation, bounded
+secret-safe results, idempotency, conflicting/unknown routes, deadline expiry
+and ambiguous commits. Disposable PostgreSQL tests prove route-before-review,
+concurrent idempotent markers, queue exclusion, foreign keys and append-only
+guards. Production session/gateway configuration, external routing/paging,
+retention/access controls, accounting/security review and UAT remain
+outstanding; only synthetic IDs and isolated schemas are used.
