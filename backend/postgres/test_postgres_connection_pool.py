@@ -134,4 +134,6 @@ class PostgresConnectionPoolTests(GatewayRequests, unittest.TestCase):
             "SELECT count(*) FROM fuelops_shift_cash_correction"
         ).fetchone()[0], 0)
 
+
+if __name__ == "__main__":
     unittest.main()
