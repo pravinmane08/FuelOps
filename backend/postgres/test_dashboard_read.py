@@ -56,7 +56,7 @@ class PostgresDashboardReadTests(unittest.TestCase):
             sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(self.schema)),
         )
         self.db = self.connect()
-        apply_migrations(self.db)
+        apply_migrations(self.db, expected_schema=self.schema)
         self.app = application(self.db)
 
     def tearDown(self):

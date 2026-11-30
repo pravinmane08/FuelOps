@@ -342,7 +342,7 @@ class PostgresCorrectionGatewayTests(GatewayRequests, unittest.TestCase):
         self.admin = psycopg.connect(DSN, autocommit=True)
         self.admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(self.schema)))
         self.db = self.connect()
-        apply_migrations(self.db)
+        apply_migrations(self.db, expected_schema=self.schema)
         self.db.execute(OPEN, (
             "tenant-a", "station-1", "shift-1", "diesel", 100000,
             "operator", "open-1",

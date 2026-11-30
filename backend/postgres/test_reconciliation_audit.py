@@ -256,7 +256,7 @@ class PostgresReconciliationAuditTests(unittest.TestCase):
         self.admin = psycopg.connect(DSN, autocommit=True)
         self.admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(self.schema)))
         self.db = self.connect()
-        apply_migrations(self.db)
+        apply_migrations(self.db, expected_schema=self.schema)
 
     def connect(self):
         conn = psycopg.connect(DSN)
