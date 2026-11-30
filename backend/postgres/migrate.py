@@ -2,16 +2,24 @@
 from hashlib import sha256
 from pathlib import Path
 
-MIGRATIONS = Path(__file__).with_name("migrations")
+from .migration_plan import MIGRATIONS, plan_migrations
 
 
-def apply_migrations(connection):
-    """Apply pending migrations atomically; reject edited applied migrations.
+def apply_migrations(connection, *, expected_schema, migration_dir=MIGRATIONS):
+    """Apply pending migrations atomically after a fail-closed preflight.
 
     The caller selects an isolated schema via search_path. No production
-    connection or credentials are supplied by this module.
+    connection or credentials are supplied by this module. The same plan is
+    checked again under the migration-history lock before any SQL file runs.
     """
+    migration_dir = Path(migration_dir)
     with connection.transaction():
+        initial = plan_migrations(
+            connection, expected_schema=expected_schema, migration_dir=migration_dir
+        )
+        if initial["blockers"]:
+            raise ValueError("migration_preflight_blocked: " + ", ".join(initial["blockers"]))
+
         connection.execute("""
             CREATE TABLE IF NOT EXISTS fuelops_schema_migration (
                 version text PRIMARY KEY,
@@ -19,20 +27,20 @@ def apply_migrations(connection):
             )
         """)
         connection.execute("LOCK TABLE fuelops_schema_migration IN EXCLUSIVE MODE")
-        for path in sorted(MIGRATIONS.glob("*.sql")):
-            body = path.read_bytes()
+        plan = plan_migrations(
+            connection, expected_schema=expected_schema, migration_dir=migration_dir
+        )
+        if plan["blockers"]:
+            raise ValueError("migration_preflight_blocked: " + ", ".join(plan["blockers"]))
+
+        for name in plan["pending"]:
+            body = (migration_dir / name).read_bytes()
             checksum = sha256(body).hexdigest()
-            row = connection.execute(
-                "SELECT checksum FROM fuelops_schema_migration WHERE version = %s",
-                (path.name,),
-            ).fetchone()
-            if row:
-                if row[0] != checksum:
-                    raise ValueError("migration_checksum_mismatch: " + path.name)
-                continue
+            if checksum != plan["checksums"][name]:
+                raise ValueError("migration_files_changed_during_preflight: " + name)
             # No parameters: psycopg uses the simple protocol for the SQL file.
             connection.execute(body.decode("utf-8"), prepare=False)
             connection.execute(
                 "INSERT INTO fuelops_schema_migration (version, checksum) VALUES (%s, %s)",
-                (path.name, checksum),
+                (name, checksum),
             )

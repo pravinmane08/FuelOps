@@ -8,12 +8,25 @@ credentials, or claim production readiness.
 ## Migration contract
 
 `backend/postgres/migrations/0001_ledger.sql` creates scoped station,
-movement, shift-open, shift-close and approval facts. The migration runner
-records the SHA-256 checksum of each ordered SQL file in
-`fuelops_schema_migration`, applies pending migrations transactionally,
-and rejects a changed applied migration. The caller must select an isolated
-schema before calling `apply_migrations`; the test harness creates and
-drops a unique schema for each test.
+movement, shift-open, shift-close and approval facts. The migration runner records the SHA-256 checksum of each ordered SQL file in
+\`fuelops_schema_migration\`, applies pending migrations transactionally, and
+rejects a changed applied migration. The caller must select an isolated
+schema and pass its exact name as \`expected_schema\`; the test harness creates
+and drops a unique schema for each test.
+
+\`plan_migrations(connection, expected_schema=...)\` is a read-only preflight:
+it issues only SELECT statements and never opens, commits, or changes the
+connection. It returns \`pending\`, \`current\`, or \`blocked\`, together with
+applied/pending filenames and fixed blocker codes. It blocks on a schema
+mismatch, malformed or duplicate migration versions, missing applied files,
+checksum drift, and an earlier pending migration followed by a later applied
+migration. Numeric version gaps are allowed because version numbers may be
+reserved; applied files must still form an ordered prefix.
+
+\`apply_migrations\` requires \`expected_schema\`, runs the same preflight before
+creating migration metadata, then rechecks under the exclusive migration
+history lock before executing any SQL file. All pending files remain in one
+transaction. A blocked preflight performs no migration DDL.
 
 All station writes take a transaction-scoped row lock on
 `fuelops_station_scope`. The movement trigger checks the close boundary,
@@ -26,11 +39,26 @@ key. The migration is intentionally separate from the SQLite API.
 
 The reference assumes PostgreSQL READ COMMITTED isolation and one connection
 per worker. A station lock serializes writes across products; this favors
-correctness over throughput. Production adoption requires a reviewed
+correctness over throughput. Production adoption still requires a reviewed
 transaction/retry policy (including deadlocks and serialization failures),
-least-privilege roles, a trusted fixed search_path, migration rollout and
-rollback policy, monitoring, and load testing. Do not expose these tables
-directly to clients or treat database constraints as authentication.
+least-privilege roles, a trusted fixed search_path, monitoring, load testing,
+and an approved deployment runbook. Do not expose these tables directly to
+clients or treat database constraints as authentication.
+
+## Rollout and rollback policy
+
+Run the read-only preflight against the intended isolated schema before any
+rollout. Stop on \`blocked\`; review every pending filename and checksum before
+proceeding. The apply path repeats the check under its migration lock, so a
+stale preflight cannot authorize changed files or silently skip older work.
+
+There are deliberately no automatic down migrations. Before commit, a failed
+migration transaction rolls back as a unit. After a migration commits, use a
+reviewed forward-only corrective migration for schema changes; never rewrite
+or delete append-only business facts to simulate rollback. Restoring a
+verified backup is an incident-recovery action requiring a separately
+reviewed procedure. This reference does not perform production rollout,
+backup, restore, or deployment.
 
 ## Synthetic verification
 
