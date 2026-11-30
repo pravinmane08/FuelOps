@@ -11,10 +11,13 @@ except ImportError:
 from postgres.connection_pool import SyntheticConnectionPool
 from postgres.correction_gateway import application
 from postgres.migrate import apply_migrations
+from postgres.request_deadline import RequestDeadline
+from postgres.synthetic_connect import SyntheticPostgresConnect
 from postgres.test_correction_gateway import (
     AUDIENCE, COMMAND, DSN, ENABLED, GatewayRequests, ISSUER, READ, verify,
 )
 from postgres.test_postgres_correction_api import CLOSE, OPEN
+from stock_api import ApiError
 
 
 @unittest.skipUnless(ENABLED, "set FUELOPS_POSTGRES_DSN to a disposable synthetic PostgreSQL database")
@@ -42,7 +45,7 @@ class PostgresConnectionPoolTests(GatewayRequests, unittest.TestCase):
             identity_clock=lambda: 1000,
         )
 
-    def connect(self):
+    def connect(self, *, deadline=None):
         db = psycopg.connect(DSN, connect_timeout=5)
         try:
             db.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
@@ -108,6 +111,27 @@ class PostgresConnectionPoolTests(GatewayRequests, unittest.TestCase):
             self.assertEqual(second.info.transaction_status.name, "IDLE")
         self.assertEqual(len(self.connections), 2)
 
+    def test_deadline_aware_factory_uses_only_disposable_loopback_schema(self):
+        factory = SyntheticPostgresConnect(DSN, self.schema, connect_timeout=2)
+        pool = SyntheticConnectionPool(factory, max_size=1)
+        try:
+            # A new libpq connection cannot honor a sub-two-second budget:
+            # reject before opening a socket rather than rounding up.
+            with self.assertRaises(ApiError) as caught:
+                with pool.lease(deadline=RequestDeadline(0.05)):
+                    self.fail("short budget opened a connection")
+            self.assertEqual((caught.exception.status, caught.exception.code),
+                             (503, "request_deadline_exceeded"))
+            with pool.lease(deadline=RequestDeadline(3)) as db:
+                self.assertEqual(db.execute("SELECT current_schema()").fetchone()[0],
+                                 self.schema)
+                self.assertEqual(db.execute("SHOW transaction_isolation").fetchone()[0],
+                                 "read committed")
+                db.commit()
+        finally:
+            pool.close()
+        self.assertEqual(self.db.execute(
+            "SELECT count(*) FROM fuelops_shift_cash_correction"
+        ).fetchone()[0], 0)
 
-if __name__ == "__main__":
     unittest.main()

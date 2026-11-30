@@ -75,7 +75,7 @@ class RequestDeadlineTests(GatewayRequests, unittest.TestCase):
         db.closed = False
         db.broken = False
         db.close = lambda: setattr(db, "closed", True)
-        pool = SyntheticConnectionPool(lambda: db, max_size=1, acquire_timeout=1)
+        pool = SyntheticConnectionPool(lambda **_: db, max_size=1, acquire_timeout=1)
         try:
             with pool.lease():
                 started = time.monotonic()

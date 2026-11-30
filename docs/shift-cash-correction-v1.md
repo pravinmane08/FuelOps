@@ -407,3 +407,35 @@ capacity waiting without opening another connection or executing SQL. Only
 synthetic claims and isolated schemas are used. Production deadline propagation,
 connect/transport cancellation, sizing, monitoring, session/gateway
 configuration, audit retention, accounting/security review and UAT remain open.
+
+
+## Deadline-aware synthetic connection establishment
+
+`SyntheticPostgresConnect` is the next reference boundary after the
+cooperative request budget. The pool passes the same trusted `deadline=`
+to its connection factory, including on a new connection reservation. The
+factory accepts only a loopback `fuelops_test` URL, a fixed validated
+`fuelops_*` schema and a configured 2–30 second libpq
+`connect_timeout`. It supplies the fixed search path as a connection option;
+no request can select a DSN, schema, timeout or option.
+
+libpq uses integer seconds and treats a timeout below two seconds as two
+seconds. The factory therefore refuses a new connection when less than two
+whole seconds remain rather than rounding the budget up. Otherwise it passes
+the smaller of the configured timeout and the whole seconds remaining.
+The pool checks the deadline again after connect returns and discards a late
+connection. Existing idle leases can still be used with a shorter budget.
+Factory `ApiError` responses preserve `request_deadline_exceeded`; other
+connection failures remain secret-safe `connection_unavailable` responses.
+
+Driver-independent tests cover target/schema/configuration rejection, fixed
+connection options, timeout tightening, pre-connect refusal, reservation
+release, late-return disposal and secret-safe driver failures. The disposable
+PostgreSQL test proves the factory opens only the isolated schema at READ
+COMMITTED and refuses a sub-two-second new connection before SQL. This is
+bounded connection establishment for the synthetic reference, **not** hard
+cancellation of a blocking driver, commit or transport operation. Production
+deadline propagation, connection/transport cancellation, sizing, monitoring,
+session/gateway configuration, audit retention, accounting/security review
+and UAT remain open. No production connection, credentials, merge or
+deployment is part of this slice.

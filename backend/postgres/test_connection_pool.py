@@ -28,7 +28,7 @@ class Factory:
     def __init__(self):
         self.created = []
 
-    def __call__(self):
+    def __call__(self, *, deadline=None):
         connection = FakeConnection()
         self.created.append(connection)
         return connection
@@ -110,7 +110,7 @@ class PoolTests(unittest.TestCase):
     def test_factory_failure_and_unusable_connection_do_not_leak_capacity(self):
         calls = []
         factory = Factory()
-        def connect():
+        def connect(*, deadline=None):
             calls.append(1)
             if len(calls) == 1:
                 raise RuntimeError("secret-driver-detail")

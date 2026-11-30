@@ -17,7 +17,7 @@ class SyntheticConnectionPool:
     """Bounded, synchronous lease provider with fail-closed backpressure.
 
     The acquisition timeout bounds waiting for capacity, not the factory's
-    connection establishment. The trusted factory must bound its own connect
+    connection establishment. The trusted factory receives the same deadline and must bound its own connect
     operation. Closing the pool wakes waiters and closes idle connections;
     outstanding leases close on release rather than being interrupted.
     """
@@ -88,7 +88,12 @@ class SyntheticConnectionPool:
                 continue
             if create:
                 try:
-                    connection = self._connect()
+                    connection = self._connect(deadline=deadline)
+                except ApiError:
+                    with self._condition:
+                        self._total -= 1
+                        self._condition.notify()
+                    raise
                 except Exception:
                     with self._condition:
                         self._total -= 1
