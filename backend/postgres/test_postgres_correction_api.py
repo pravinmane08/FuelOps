@@ -328,6 +328,10 @@ class PostgresCorrectionApiTests(unittest.TestCase):
         # explicitly replaying the identical key/payload/actor on a fresh lease.
         self.db = self.connect()
         app = application(self.db)
+        outcome_path = "/v1/stations/station-1/shifts/shift-1/correction/outcome"
+        self.assertEqual(self.request(
+            app, "GET", outcome_path, key="fix-1",
+        )[0], "200 OK")
         status, fact = self.command(app)
         self.assertEqual(status, "200 OK")
         self.assertEqual(fact["corrected_collected_rupees"], "600.00")
@@ -337,6 +341,43 @@ class PostgresCorrectionApiTests(unittest.TestCase):
             "SELECT count(*) FROM fuelops_shift_cash_correction"
         ).fetchone()[0], 1)
         self.db.commit()
+
+    def test_outcome_lookup_is_scoped_read_only_and_not_proof_of_rollback(self):
+        self.seed_close()
+        self.seed_close(shift="shift-2")
+        app = application(self.db)
+        path = "/v1/stations/station-1/shifts/shift-1/correction/outcome"
+        other_path = "/v1/stations/station-1/shifts/shift-2/correction/outcome"
+        self.assertEqual(self.request(app, "GET", path, key="fix-1"), (
+            "404 Not Found", {"error": "correction_outcome_not_found"},
+        ))
+        self.assertEqual(self.request(app, "GET", path, principal=VIEWER, key="fix-1")[0],
+                         "403 Forbidden")
+        self.assertEqual(self.request(app, "GET", path)[1]["error"],
+                         "invalid_idempotency_key")
+        status, fact = self.command(app)
+        self.assertEqual(status, "201 Created")
+        self.assertEqual(self.request(app, "GET", path, key="fix-1"),
+                         ("200 OK", fact))
+        self.assertEqual(self.request(app, "GET", other_path, key="fix-1")[1]["error"],
+                         "idempotency_conflict")
+        other_actor = Principal("tenant-a", "supervisor-b", "supervisor",
+                                frozenset(("station-1",)))
+        self.assertEqual(self.request(app, "GET", path, principal=other_actor, key="fix-1")[1]["error"],
+                         "idempotency_conflict")
+        self.assertEqual(self.request(app, "GET", path, principal=OTHER, key="fix-1")[1]["error"],
+                         "correction_outcome_not_found")
+        self.db.execute(APPROVE, ("tenant-a", "station-1", "shift-1", "supervisor-a", "approve-1"))
+        self.db.commit()
+        self.assertEqual(self.request(app, "GET", path, key="fix-1"), ("200 OK", fact))
+        self.assertEqual(self.request(app, "POST", path, key="fix-1")[0],
+                         "405 Method Not Allowed")
+        self.assertEqual(self.db.info.transaction_status.name, "IDLE")
+        self.assertEqual(self.db.execute(
+            "SELECT count(*) FROM fuelops_shift_cash_correction"
+        ).fetchone()[0], 1)
+        self.db.commit()
+        self.assertNotIn("idempotency_key", fact)
 
     def test_waiting_exact_replay_observes_committed_fact(self):
         self.seed_close()

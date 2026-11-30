@@ -25,6 +25,7 @@ AUDIENCE = "fuelops-synthetic"
 TOKEN = "synthetic-token-secret"
 COMMAND = "/v1/stations/station-1/shifts/correct"
 READ = "/v1/stations/station-1/shifts/shift-1/correction"
+OUTCOME = READ + "/outcome"
 
 
 def claims(role="supervisor", tenant="tenant-a", actor="supervisor-a"):
@@ -104,6 +105,10 @@ class CorrectionGatewayTests(GatewayRequests, unittest.TestCase):
             ("GET", COMMAND, TOKEN, False, "405 Method Not Allowed"),
             ("GET", "/v1/stations/station-1/shifts/bad!/correction", TOKEN, False,
              "400 Bad Request"),
+            ("GET", "/v1/stations/station-1/shifts/bad!/correction/outcome", TOKEN, False,
+             "400 Bad Request"),
+            ("GET", OUTCOME, "viewer-token", False, "403 Forbidden"),
+            ("POST", OUTCOME, TOKEN, False, "405 Method Not Allowed"),
             ("GET", "/private-secret-path", TOKEN, False, "404 Not Found"),
         ]
         for method, path, token, spoof, expected in cases:
@@ -114,7 +119,7 @@ class CorrectionGatewayTests(GatewayRequests, unittest.TestCase):
                 self.assertEqual(response[0], expected)
         self.assertEqual(self.leases, [])
         self.assertEqual([event["status"] for event in self.events],
-                         [401, 403, 403, 405, 400, 404])
+                         [401, 403, 403, 405, 400, 400, 403, 405, 404])
         self.assertEqual(self.events[0]["route"], "shift.correct")
         self.assertEqual(self.events[1]["route"], "shift.correct")
         self.assertNotIn("secret", json.dumps(self.events))
@@ -229,25 +234,27 @@ class PostgresCorrectionGatewayTests(GatewayRequests, unittest.TestCase):
             self.app, "POST", COMMAND, payload=self.payload(), key="fix-1",
         )
         read, stored = self.request(self.app, "GET", READ)
+        outcome, observed = self.request(self.app, "GET", OUTCOME, key="fix-1")
         denied, _ = self.request(
             self.app, "POST", COMMAND, token="viewer-token",
             payload=self.payload(), key="fix-2",
         )
-        self.assertEqual([first[0], replay[0], read[0], denied[0]],
-                         ["201 Created", "200 OK", "200 OK", "403 Forbidden"])
+        self.assertEqual([first[0], replay[0], read[0], outcome[0], denied[0]],
+                         ["201 Created", "200 OK", "200 OK", "200 OK", "403 Forbidden"])
         self.assertEqual(fact, same)
         self.assertEqual(fact, stored)
+        self.assertEqual(fact, observed)
         self.assertEqual(fact["delta_rupees"], "10.00")
         self.assertNotIn("idempotency_key", fact)
         self.assertEqual([kind for kind, _ in self.leases],
-                         ["open", "close"] * 3)
+                         ["open", "close"] * 4)
         self.assertTrue(all(conn.closed for _, conn in self.leases))
         self.assertEqual(self.db.execute(
             "SELECT count(*) FROM fuelops_shift_cash_correction"
         ).fetchone()[0], 1)
         self.assertEqual([event["route"] for event in self.events],
                          ["shift.correct", "shift.correct",
-                          "shift.correction", "shift.correct"])
+                          "shift.correction", "shift.correction_outcome", "shift.correct"])
         self.assertNotIn("secret", json.dumps(self.events))
 
 

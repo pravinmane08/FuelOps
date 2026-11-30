@@ -505,3 +505,43 @@ This is a synthetic recovery contract, not production transport cancellation,
 automatic reconciliation, accounting approval, monitoring, session/gateway
 configuration, audit retention, UAT or deployment. No production connection,
 credentials or live data are used.
+
+
+## Explicit read-only reconciliation of an ambiguous commit (synthetic)
+
+The next documented boundary is **observing a committed correction**, not
+automatic command retry or a production reconciliation service:
+
+| Method | Path | Permission | Result |
+| --- | --- | --- | --- |
+| GET | /v1/stations/{station}/shifts/{shift_id}/correction/outcome | shift:approve | 200 committed fact; 404 not observed |
+
+Supply the original `Idempotency-Key` header on the GET over a fresh trusted
+connection after `commit_outcome_unknown`. The verified principal supplies
+tenant, station authorization and actor. The lookup is scoped by tenant,
+station and key, and returns the immutable fact only when its shift and actor
+match the request. A different shift/actor using the same scoped key returns
+409 `idempotency_conflict`; an invalid key returns 400. The key is never
+returned, placed in the URL, or emitted by request telemetry. The existing
+stock-read correction route remains separate; outcome lookup requires
+`shift:approve`, not viewer access.
+
+A 200 is evidence that the fact was committed. A 404
+`correction_outcome_not_found` means only **not observed**: it is not proof
+of rollback, permission to issue a new key, or a reason to automatically
+retry. An in-flight commit, unavailable connection or failed lookup can leave
+the outcome unknown. If the fact is observed, compare its immutable amount
+and reason to the original command before treating it as the intended result.
+If it is not observed, the existing explicit same-key replay policy and
+current lifecycle checks still apply. This route never writes, takes a
+command lock, cancels COMMIT, or changes close, approval or stock facts.
+
+The verified gateway applies the same authorization-before-lease, request
+deadline, bounded read transaction and secret-safe telemetry contracts.
+Disposable PostgreSQL tests cover missing evidence, actor/shift/tenant
+conflicts, approval-after-commit, exact fact equality, no mutation and
+lost-acknowledgement recovery on a fresh connection. Driver-independent gateway
+tests cover pre-acquisition authorization and fixed route telemetry.
+Only synthetic claims and isolated schemas are used. Automatic reconciliation,
+production monitoring/transport cancellation, session configuration, audit
+retention, accounting/security review, UAT and deployment remain open.

@@ -19,7 +19,7 @@ def route_template(path):
     if not isinstance(path, str) or len(path) > 1024:
         return "unmatched"
     parts = path.strip("/").split("/")
-    if len(parts) not in (4, 5, 6) or parts[:2] != ["v1", "stations"]:
+    if len(parts) not in (4, 5, 6, 7) or parts[:2] != ["v1", "stations"]:
         return "unmatched"
     if len(parts) == 4 and parts[3] == "movements":
         return "stock.movement"
@@ -33,6 +33,8 @@ def route_template(path):
                 "open": "shift.open", "close": "shift.close",
                 "approve": "shift.approve", "correct": "shift.correct",
             }.get(parts[4], "shift.read")
+        if len(parts) == 7 and parts[5:] == ["correction", "outcome"]:
+            return "shift.correction_outcome"
         if len(parts) == 6 and parts[5] in ("lifecycle", "correction"):
             return "shift." + parts[5]
     return "unmatched"

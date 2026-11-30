@@ -107,6 +107,31 @@ class PostgresCorrectionStore:
 
         return run_command_transaction(self.db, command, deadline=self.deadline)
 
+    def outcome(self, principal, station, shift_id, key):
+        """Observe a committed key without issuing or replaying a command.
+
+        Absence is not proof of rollback: an in-flight or unavailable commit
+        may still be unresolved. A key belonging to another shift/actor is a
+        conflict, not evidence for this caller.
+        """
+        key = _key(key)
+
+        def read():
+            row = self.db.execute(
+                """SELECT id, tenant, station, shift_id, original_paise,
+                          corrected_paise, reason, actor, created_at
+                     FROM fuelops_shift_cash_correction
+                    WHERE tenant = %s AND station = %s AND idempotency_key = %s""",
+                (principal.tenant, station, key),
+            ).fetchone()
+            if row is None:
+                raise ApiError(404, "correction_outcome_not_found")
+            if (row[3], row[7]) != (shift_id, principal.actor):
+                raise ApiError(409, "idempotency_conflict")
+            return self._result(row)
+
+        return run_read_transaction(self.db, read, deadline=self.deadline)
+
     def get(self, tenant, station, shift_id):
         # End the bounded read transaction before returning the connection to
         # its worker. No caller-supplied tenant or actor is used.
@@ -126,13 +151,13 @@ class PostgresCorrectionStore:
 
 
 def route_request(environ):
-    """Classify only the two correction routes before acquiring a connection.
+    """Classify only correction routes before acquiring a connection.
 
     The returned station is syntactically validated; authorization and any
     shift ID validation remain the caller's responsibility.
     """
     parts = environ.get("PATH_INFO", "").strip("/").split("/")
-    if (len(parts) not in (5, 6) or parts[:2] != ["v1", "stations"]
+    if (len(parts) not in (5, 6, 7) or parts[:2] != ["v1", "stations"]
             or parts[3] != "shifts"):
         raise ApiError(404, "not_found")
     station = identifier(parts[2], "station")
@@ -141,6 +166,10 @@ def route_request(environ):
         if method != "POST":
             raise ApiError(405, "method_not_allowed")
         return station, "correct", None, "shift:approve"
+    if len(parts) == 7 and parts[5:] == ["correction", "outcome"]:
+        if method != "GET":
+            raise ApiError(405, "method_not_allowed")
+        return station, "correction_outcome", parts[4], "shift:approve"
     if len(parts) == 6 and parts[5] == "correction":
         if method != "GET":
             raise ApiError(405, "method_not_allowed")
@@ -158,7 +187,7 @@ def error_response(start_response, exc):
 
 
 def application(connection, *, deadline=None):
-    """WSGI adapter for only the PostgreSQL correction command/read routes.
+    """WSGI adapter for only the PostgreSQL correction command/read/outcome routes.
 
     This deliberately does not fall through to the SQLite application. The
     hosting boundary must route these two paths explicitly and inject a
@@ -180,10 +209,14 @@ def application(connection, *, deadline=None):
                     start_response, "201 Created" if created else "200 OK", result,
                 )
             shift_id = identifier(shift_id, "shift_id")
-            return json_response(
-                start_response, "200 OK",
-                store.get(principal.tenant, station, shift_id),
-            )
+            if action == "correction_outcome":
+                result = store.outcome(
+                    principal, station, shift_id,
+                    environ.get("HTTP_IDEMPOTENCY_KEY"),
+                )
+            else:
+                result = store.get(principal.tenant, station, shift_id)
+            return json_response(start_response, "200 OK", result)
         except ApiError as exc:
             return error_response(start_response, exc)
 
