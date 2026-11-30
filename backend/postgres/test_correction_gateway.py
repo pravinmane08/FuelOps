@@ -404,12 +404,15 @@ class PostgresCorrectionGatewayTests(GatewayRequests, unittest.TestCase):
         @contextmanager
         def scope(*, deadline=None):
             conn = self.connect()
-            leases.append(("open", conn.info.backend_pid, conn))
+            # libpq no longer exposes backend_pid after close. Capture the
+            # synthetic backend identity while the connection is still open.
+            pid = conn.info.backend_pid
+            leases.append(("open", pid, conn))
             try:
                 yield LostCommitAcknowledgement(conn) if len(leases) == 1 else conn
             finally:
                 conn.close()
-                leases.append(("close", conn.info.backend_pid, conn))
+                leases.append(("close", pid, conn))
 
         app = application(
             scope, verify, ISSUER, AUDIENCE, self.events.append,
