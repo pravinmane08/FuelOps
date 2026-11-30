@@ -663,3 +663,47 @@ schemas are used. Production monitoring, reconciliation orchestration,
 transport/commit cancellation, audit retention, session/gateway configuration,
 accounting/security review and UAT remain outstanding. No production connection,
 credentials, live data, merge or deployment is part of this slice.
+
+
+## Bounded synthetic reconciliation alert policy
+
+The next documented monitoring boundary is a **process-local synthetic
+reference**, not production alerting or audit retention.
+`backend/postgres/reconciliation_monitor.py` consumes only the fixed
+reconciliation outcome, never the request, key, scope, actor, amount or
+exception. The optional `reconciliation_monitor=` gateway composition is
+independent of the existing best-effort reconciliation and HTTP events:
+
+```python
+from postgres.reconciliation_monitor import ReconciliationMonitor
+
+monitor = ReconciliationMonitor(emit, threshold=3, window_seconds=60)
+app = correction_gateway.application(
+    pool.lease, verifier, issuer, audience, emit,
+    reconcile_unknown=True, reconciliation_monitor=monitor,
+)
+```
+
+The monitor uses one monotonic, process-local tumbling window (anchored at
+the first adverse outcome), fixed counters for `conflict`,
+`not_observed`, `unavailable` and `non_fresh`, and a threshold of
+1–1000 within a greater-than-zero, at-most-3600-second configured window.
+`matched` and unknown outcomes do not count. Counters saturate at the
+threshold and emit at most one `correction_reconciliation_alert` per adverse
+outcome per window. The alert contains only `event`, `outcome`, `count`
+and `window_seconds`; it has no request ID, key, tenant, station, actor,
+shift, amount, SQLSTATE or driver detail. A failed, invalid or regressing
+clock does not create an alert. The lock protects concurrent observations,
+and the sink is called outside the lock. Sink/monitor failure cannot alter
+the API response.
+
+This is not durable delivery, cross-worker aggregation, paging, a production
+monitoring or alerting system, an audit record, an automatic retry or permission
+to infer rollback. Production design still requires reviewed thresholds,
+window/clock and backpressure policy, secure structured delivery, health
+checks, alert routing, access controls, retention and audit separation.
+Driver-independent tests cover configuration, threshold/window boundaries,
+fixed secret-safe payloads, saturation, concurrent observations, clock/sink
+failure, opt-in gateway behavior and unchanged responses. Only synthetic claims
+and facts are used; no production connection, credentials, live data, merge
+or deployment is part of this slice.

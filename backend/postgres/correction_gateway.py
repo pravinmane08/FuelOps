@@ -16,7 +16,7 @@ from stock_api import ApiError, authorize, identifier
 def application(connection_scope, verifier, issuer, audience, emit, *,
                 identity_clock=time.time, telemetry_clock=time.monotonic,
                 request_timeout=10, deadline_clock=time.monotonic,
-                reconcile_unknown=False):
+                reconcile_unknown=False, reconciliation_monitor=None):
     """Compose secret-safe telemetry, verified identity and correction routes.
 
     connection_scope is a trusted, injected context-manager factory. It is
@@ -29,6 +29,8 @@ def application(connection_scope, verifier, issuer, audience, emit, *,
         raise ValueError("connection scope must be callable")
     if not isinstance(reconcile_unknown, bool):
         raise ValueError("reconcile_unknown must be boolean")
+    if reconciliation_monitor is not None and not callable(reconciliation_monitor):
+        raise ValueError("reconciliation monitor must be callable")
     RequestDeadline(request_timeout, clock=deadline_clock)
 
     def dispatch(environ, start_response):
@@ -108,6 +110,13 @@ def application(connection_scope, verifier, issuer, audience, emit, *,
                     })
                 except Exception:
                     pass
+                # Only the fixed outcome reaches the optional process-local
+                # monitor. It cannot alter the response or authorize a retry.
+                if reconciliation_monitor is not None:
+                    try:
+                        reconciliation_monitor(recovery)
+                    except Exception:
+                        pass
         except ApiError as exc:
             # A bounded provider may reject acquisition before a response has
             # started. Never expose connection or pool implementation details.
