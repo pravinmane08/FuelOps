@@ -707,3 +707,54 @@ fixed secret-safe payloads, saturation, concurrent observations, clock/sink
 failure, opt-in gateway behavior and unchanged responses. Only synthetic claims
 and facts are used; no production connection, credentials, live data, merge
 or deployment is part of this slice.
+
+
+## Synthetic append-only reconciliation audit evidence
+
+The next security boundary after process-local alerting is a **synthetic,
+best-effort PostgreSQL evidence sink** for one-shot reconciliation outcomes.
+Migration `0004_reconciliation_audit.sql` adds an append-only table with a
+server-generated 32-hex-character request ID, a fixed outcome and a database
+timestamp. A primary key prevents duplicate request IDs; update/delete triggers
+reject mutation. An observed-at index supports future reviewed retention/export
+work, but this slice does not implement deletion, archival, retention periods,
+access controls or production audit policy.
+
+`backend/postgres/reconciliation_audit.py` accepts exactly the bounded
+`correction_reconciliation` event schema. It rejects extra fields, invalid IDs
+and outcomes before acquisition, then uses a separate trusted connection
+lease and the **same** request deadline for a bounded transaction. An identical
+request-ID/outcome replay is a no-op; a different outcome for the same ID is
+rejected. The gateway invokes the optional `reconciliation_audit=` sink only
+after command and observation leases have exited. Audit failure or deadline
+exhaustion cannot change the command response, authorize retry or imply that
+an unknown commit rolled back. Telemetry and the process-local monitor remain
+independent.
+
+```python
+from postgres.reconciliation_audit import SyntheticReconciliationAudit
+
+audit = SyntheticReconciliationAudit(pool.lease)
+app = correction_gateway.application(
+    pool.lease, verifier, issuer, audience, emit,
+    reconcile_unknown=True, reconciliation_audit=audit,
+)
+```
+
+Only the fixed event name, server-generated request ID and allowlisted outcome
+are accepted. No key, tenant, station, shift, actor, amount, SQLSTATE, driver
+message or caller-selected identifier is stored. The request ID correlates with
+existing HTTP/reconciliation telemetry, but is not a substitute for a reviewed,
+access-controlled audit trail. The same deadline bounds acquisition and SQL;
+no audit is attempted after expiry. The separate transaction may fail or have
+an ambiguous commit, and the gateway deliberately does not retry the command
+or claim audit delivery. Production retention, archival, access controls,
+monitoring/routing, session/gateway configuration, accounting/security review
+and UAT remain outstanding.
+
+Driver-independent tests cover exact schema validation, duplicate/conflicting
+IDs, deadline-before-acquisition, lease ordering, opt-in behavior and sink
+failure without response changes. Disposable PostgreSQL tests prove persistence,
+idempotent replay, conflict rejection, database checks and append-only guards.
+Only synthetic IDs and disposable schemas are used; no production connection,
+credentials, live data, merge or deployment is part of this slice.

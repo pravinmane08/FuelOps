@@ -16,7 +16,8 @@ from stock_api import ApiError, authorize, identifier
 def application(connection_scope, verifier, issuer, audience, emit, *,
                 identity_clock=time.time, telemetry_clock=time.monotonic,
                 request_timeout=10, deadline_clock=time.monotonic,
-                reconcile_unknown=False, reconciliation_monitor=None):
+                reconcile_unknown=False, reconciliation_monitor=None,
+                reconciliation_audit=None):
     """Compose secret-safe telemetry, verified identity and correction routes.
 
     connection_scope is a trusted, injected context-manager factory. It is
@@ -31,6 +32,8 @@ def application(connection_scope, verifier, issuer, audience, emit, *,
         raise ValueError("reconcile_unknown must be boolean")
     if reconciliation_monitor is not None and not callable(reconciliation_monitor):
         raise ValueError("reconciliation monitor must be callable")
+    if reconciliation_audit is not None and not callable(reconciliation_audit):
+        raise ValueError("reconciliation audit must be callable")
     RequestDeadline(request_timeout, clock=deadline_clock)
 
     def dispatch(environ, start_response):
@@ -102,12 +105,20 @@ def application(connection_scope, verifier, issuer, audience, emit, *,
                 # Fixed vocabulary only: no key, scope, actor, amount,
                 # driver detail or exception text. A sink failure must never
                 # alter the command response or establish an audit guarantee.
+                event = {
+                    "event": "correction_reconciliation",
+                    "request_id": environ["fuelops.request_id"],
+                    "outcome": recovery,
+                }
+                # The optional synthetic audit uses a separate lease and the
+                # same deadline. It cannot alter the command response.
+                if reconciliation_audit is not None:
+                    try:
+                        reconciliation_audit(dict(event), deadline=deadline)
+                    except Exception:
+                        pass
                 try:
-                    emit({
-                        "event": "correction_reconciliation",
-                        "request_id": environ["fuelops.request_id"],
-                        "outcome": recovery,
-                    })
+                    emit(event)
                 except Exception:
                     pass
                 # Only the fixed outcome reaches the optional process-local
