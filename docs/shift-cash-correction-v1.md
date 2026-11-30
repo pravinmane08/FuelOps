@@ -639,3 +639,27 @@ Production reconciliation orchestration, transport/commit cancellation,
 monitoring, session/gateway configuration, audit retention, accounting/security
 review and UAT remain outstanding. No production connection, live data, merge
 or deployment is part of this slice.
+
+
+## Bounded synthetic reconciliation monitoring
+
+The opt-in one-shot recovery path emits one additional best-effort
+`correction_reconciliation` event after an ambiguous command commit. It
+contains only the server-generated `request_id` and a fixed outcome:
+`matched`, `conflict`, `not_observed`, `unavailable` or `non_fresh`.
+The ID correlates with the existing `http_request` event and response header;
+caller-supplied IDs are overwritten at the telemetry boundary. No station,
+tenant, actor, shift, amount, key, SQLSTATE, driver message or exception text is
+included. No event is emitted when opt-in reconciliation is disabled or no
+ambiguous commit occurred.
+
+The signal is not an audit record, a durable delivery guarantee, a production
+monitoring/alerting system or permission to retry. Sink failure cannot change
+the command response. Driver-independent tests cover every fixed outcome,
+correlation, no signal on the default path, secret-safe payloads and sink
+failure; the disposable PostgreSQL lost-acknowledgement test verifies the
+matched signal alongside the HTTP event. Only synthetic facts and isolated
+schemas are used. Production monitoring, reconciliation orchestration,
+transport/commit cancellation, audit retention, session/gateway configuration,
+accounting/security review and UAT remain outstanding. No production connection,
+credentials, live data, merge or deployment is part of this slice.

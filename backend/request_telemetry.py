@@ -100,6 +100,9 @@ class RequestTelemetry:
     def __call__(self, environ, start_response):
         started = self._now()
         request_id = uuid.uuid4().hex
+        # Internal correlation only. Overwrite any caller/server-supplied
+        # value before the application can emit a related bounded event.
+        environ["fuelops.request_id"] = request_id
         method = environ.get("REQUEST_METHOD")
         method = method if method in _METHODS else "OTHER"
         route = route_template(environ.get("PATH_INFO"))

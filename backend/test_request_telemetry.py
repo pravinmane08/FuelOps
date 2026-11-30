@@ -163,6 +163,24 @@ class RequestTelemetryTests(unittest.TestCase):
         # No principal was injected, so the original API's 401 is preserved.
         self.assertEqual((response[0], body), ("401 Unauthorized", {"error": "authentication_required"}))
 
+    def test_internal_request_id_overwrites_spoofed_environ_value(self):
+        seen = []
+        def app(environ, start_response):
+            seen.append(environ["fuelops.request_id"])
+            start_response("200 OK", [])
+            return [b"{}"]
+
+        environ = {"fuelops.request_id": "caller-secret"}
+        response = []
+        body = b"".join(RequestTelemetry(app, self.events.append)(
+            environ, lambda status, headers: response.append((status, headers)),
+        ))
+        self.assertEqual(body, b"{}")
+        self.assertRegex(seen[0], r"^[0-9a-f]{32}$")
+        self.assertEqual(seen[0], self.events[0]["request_id"])
+        self.assertEqual(dict(response[0][1])["X-FuelOps-Request-ID"], seen[0])
+        self.assertNotIn("caller-secret", json.dumps(self.events))
+
     def test_configuration_and_clock_failure(self):
         with self.assertRaises(ValueError):
             RequestTelemetry(None, self.events.append)

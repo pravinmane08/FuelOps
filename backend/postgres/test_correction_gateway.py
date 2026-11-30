@@ -218,6 +218,13 @@ class CorrectionGatewayTests(GatewayRequests, unittest.TestCase):
         self.assertIsNot(self.leases[0][1], self.leases[2][1])
         self.assertEqual((self.events[-1]["route"], self.events[-1]["outcome"]),
                          ("shift.correct", "ok"))
+        self.assertEqual(self.events[-2], {
+            "event": "correction_reconciliation",
+            "request_id": self.events[-1]["request_id"],
+            "outcome": "matched",
+        })
+        self.assertEqual(dict(response[1])["X-FuelOps-Request-ID"],
+                         self.events[-2]["request_id"])
         self.assertNotIn("fix-secret", json.dumps(self.events))
 
     def test_reconciliation_is_opt_in_and_fails_closed(self):
@@ -232,6 +239,7 @@ class CorrectionGatewayTests(GatewayRequests, unittest.TestCase):
                          ("503 Service Unavailable", {"error": "commit_outcome_unknown"}))
         outcome.assert_not_called()
         self.assertEqual(len(self.leases), 2)
+        self.assertEqual([e["event"] for e in self.events], ["http_request"])
 
         app = application(
             self.scope, verify, ISSUER, AUDIENCE, self.events.append,
@@ -257,6 +265,16 @@ class CorrectionGatewayTests(GatewayRequests, unittest.TestCase):
                 self.assertEqual((command.call_count, outcome.call_count), (1, 1))
                 self.assertEqual([kind for kind, _ in self.leases],
                                  ["open", "close", "open", "close"])
+                expected_recovery = (
+                    "not_observed" if failure.code == "correction_outcome_not_found"
+                    else "conflict" if failure.code == "idempotency_conflict"
+                    else "unavailable"
+                ) if isinstance(failure, ApiError) else "unavailable"
+                self.assertEqual(self.events[-2], {
+                    "event": "correction_reconciliation",
+                    "request_id": self.events[-1]["request_id"],
+                    "outcome": expected_recovery,
+                })
                 self.assertNotIn("secret", json.dumps(self.events))
 
     def test_reconciliation_rejects_mismatched_fact_and_same_connection(self):
@@ -274,6 +292,7 @@ class CorrectionGatewayTests(GatewayRequests, unittest.TestCase):
             )
         self.assertEqual((response[0], body),
                          ("409 Conflict", {"error": "idempotency_conflict"}))
+        self.assertEqual(self.events[-2]["outcome"], "conflict")
 
         shared = object()
         @contextmanager
@@ -292,6 +311,28 @@ class CorrectionGatewayTests(GatewayRequests, unittest.TestCase):
         self.assertEqual((response[0], body),
                          ("503 Service Unavailable", {"error": "commit_outcome_unknown"}))
         outcome.assert_not_called()
+        self.assertEqual(self.events[-2]["outcome"], "non_fresh")
+
+    def test_reconciliation_signal_sink_failure_does_not_change_response(self):
+        def failing_sink(event):
+            raise RuntimeError("synthetic sink secret")
+
+        app = application(
+            self.scope, verify, ISSUER, AUDIENCE, failing_sink,
+            identity_clock=lambda: 1000, reconcile_unknown=True,
+        )
+        fact = {
+            "corrected_collected_rupees": "600.00",
+            "reason": "cash_count_error",
+        }
+        with patch.object(PostgresCorrectionStore, "correct",
+                          side_effect=ApiError(503, "commit_outcome_unknown")), \
+                patch.object(PostgresCorrectionStore, "outcome", return_value=fact):
+            response, body = self.request(
+                app, "POST", COMMAND, payload=self.payload(), key="fix-secret",
+            )
+        self.assertEqual((response[0], body), ("200 OK", fact))
+        self.assertFalse(self.active)
 
 
 @unittest.skipUnless(ENABLED, "set FUELOPS_POSTGRES_DSN to a disposable synthetic PostgreSQL database")
@@ -434,6 +475,11 @@ class PostgresCorrectionGatewayTests(GatewayRequests, unittest.TestCase):
         self.db.commit()
         self.assertEqual((self.events[-1]["route"], self.events[-1]["status"]),
                          ("shift.correct", 200))
+        self.assertEqual(self.events[-2], {
+            "event": "correction_reconciliation",
+            "request_id": self.events[-1]["request_id"],
+            "outcome": "matched",
+        })
         self.assertNotIn("fix-1", json.dumps(self.events))
         self.assertNotIn("transport secret", json.dumps(self.events))
 
