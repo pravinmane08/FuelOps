@@ -86,7 +86,7 @@ def main():
         admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         created = True
         with connect() as db:
-            apply_migrations(db)
+            apply_migrations(db, expected_schema=schema)
             db.execute(OPEN, ("tenant-a", "station-1", "shift-1", "diesel",
                               100000, "operator", "open-1"))
             db.execute(CLOSE, ("tenant-a", "station-1", "shift-1", "diesel",
