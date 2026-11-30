@@ -255,7 +255,10 @@ class PostgresGatewayTests(unittest.TestCase):
         self.assertEqual(page["status"], 200)
         entry = page["body"]["items"][0]
         self.assertEqual(entry["route"], "security_review")
-        self.assertEqual(invoke(app, method="POST", payload=entry)["status"], 201)
+        self.assertEqual(invoke(
+            app, method="POST", payload=entry,
+            extra={"HTTP_X_ACTOR": "spoofed-actor"},
+        )["status"], 201)
         self.assertEqual(invoke(app, method="POST", payload=entry)["status"], 200)
         self.assertEqual(invoke(app)["body"]["items"], [])
         self.assertTrue(all(conn.closed for conn in self.leases))

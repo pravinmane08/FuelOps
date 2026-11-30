@@ -62,9 +62,10 @@ class SyntheticReconciliationAlertReview:
     """Read unreviewed route facts and append an explicit synthetic review.
 
     Reads are bounded, stable and non-reserving. Concurrent reviewers may see
-    the same entry; review is idempotent on the canonical route/outbox key.
-    No caller-selected route, actor, request identity or external delivery is
-    accepted. An ambiguous review commit is never replayed or called success.
+    the same entry; review is idempotent on the canonical route/outbox key and
+    the first verified reviewer attribution is immutable. No caller-selected
+    route or request identity is accepted. An ambiguous commit is never
+    replayed or called success.
     """
 
     def __init__(self, connection_scope):
@@ -116,7 +117,7 @@ class SyntheticReconciliationAlertReview:
         with self.connection_scope(deadline=deadline) as connection:
             def write():
                 row = connection.execute(
-                    REVIEW_SQL, (*key, reviewer_tenant, reviewer_actor),
+                    REVIEW_SQL, (reviewer_tenant, reviewer_actor, *key),
                 ).fetchone()
                 if row is not None:
                     if row != (entry["outcome"],):

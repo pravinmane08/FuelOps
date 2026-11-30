@@ -91,8 +91,8 @@ class ReviewTests(unittest.TestCase):
         key = ("conflict", 60, START, 2)
         self.assertEqual(conn.calls, [
             (PENDING_REVIEW_SQL, (1,)),
-            (REVIEW_SQL, (*key, "security_review", "synthetic-tenant", "reviewer")),
-            (REVIEW_SQL, (*key, "security_review", "synthetic-tenant", "reviewer")),
+            (REVIEW_SQL, ("synthetic-tenant", "reviewer", *key)),
+            (REVIEW_SQL, ("synthetic-tenant", "reviewer", *key)),
             (REVIEW_EXISTS_SQL, key),
         ])
         self.assertEqual(calls, [deadline] * 3)
@@ -101,6 +101,8 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("ON CONFLICT", REVIEW_SQL)
         self.assertIn("c.threshold = %s", REVIEW_SQL)
         self.assertIn("r.route = %s", REVIEW_SQL)
+        self.assertIn("reviewer_tenant", REVIEW_SQL)
+        self.assertIn("reviewer_actor", REVIEW_SQL)
         self.assertNotIn("request_id", PENDING_REVIEW_SQL + REVIEW_SQL)
 
 
@@ -151,6 +153,20 @@ class ReviewTests(unittest.TestCase):
                     ENTRY, deadline=deadline, reviewer_tenant="tenant-b",
                     reviewer_actor="reviewer-b",
                 )
+
+        legacy_conn = Connection([None, ("security_review", None, None)])
+
+        @contextmanager
+        def legacy_scope(*, deadline):
+            yield legacy_conn
+
+        legacy = SyntheticReconciliationAlertReview(legacy_scope)
+        with patch("postgres.reconciliation_review.run_command_transaction",
+                   side_effect=lambda connection, op, *, deadline: op()):
+            self.assertFalse(legacy.review(
+                ENTRY, deadline=deadline, reviewer_tenant="synthetic-tenant",
+                reviewer_actor="reviewer",
+            ))
 
     def test_invalid_entries_results_deadlines_and_unknown_commit(self):
         deadline = RequestDeadline(10, clock=lambda: 1)
