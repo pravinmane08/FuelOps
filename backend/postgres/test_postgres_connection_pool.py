@@ -130,9 +130,11 @@ class PostgresConnectionPoolTests(GatewayRequests, unittest.TestCase):
                 db.commit()
         finally:
             pool.close()
-        self.assertEqual(self.db.execute(
-            "SELECT count(*) FROM fuelops_shift_cash_correction"
-        ).fetchone()[0], 0)
+        with self.pool.lease() as db:
+            self.assertEqual(db.execute(
+                "SELECT count(*) FROM fuelops_shift_cash_correction"
+            ).fetchone()[0], 0)
+            db.commit()
 
 
 if __name__ == "__main__":
