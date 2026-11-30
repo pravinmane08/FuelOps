@@ -149,6 +149,106 @@ class ReconciliationAuditTests(GatewayRequests, unittest.TestCase):
         self.assertEqual(len(recorded), 1)
 
 
+    def test_ambiguous_audit_commit_observes_once_after_lease_release(self):
+        deadline = RequestDeadline(10, clock=lambda: 1)
+        first = FakeConnection([])
+        fresh = FakeConnection([("not_observed",)])
+        leases, opened, active = [], [], []
+
+        @contextmanager
+        def scope(*, deadline):
+            self.assertEqual(active, [])
+            connection = (first, fresh)[len(opened)]
+            opened.append(connection)
+            leases.append(("open", connection))
+            active.append(connection)
+            try:
+                yield connection
+            finally:
+                active.pop()
+                leases.append(("close", connection))
+
+        audit = SyntheticReconciliationAudit(scope)
+        with patch("postgres.reconciliation_audit.run_command_transaction",
+                   side_effect=ApiError(503, "commit_outcome_unknown")) as write, \
+                patch("postgres.reconciliation_audit.run_read_transaction",
+                      side_effect=lambda conn, op, *, deadline: op()) as read:
+            self.assertTrue(audit(EVENT, deadline=deadline))
+        write.assert_called_once()
+        read.assert_called_once()
+        self.assertEqual(leases, [
+            ("open", first), ("close", first), ("open", fresh), ("close", fresh),
+        ])
+        self.assertEqual(first.calls, [])
+        self.assertEqual(len(fresh.calls), 1)
+        self.assertNotIn("INSERT", fresh.calls[0][0])
+        self.assertEqual(fresh.calls[0][1], (REQUEST_ID,))
+
+    def test_ambiguous_audit_absence_conflict_nonfresh_and_deadline_fail_closed(self):
+        for rows, same, expected in (
+            ([None], False, "commit_outcome_unknown"),
+            ([("conflict",)], False, "outcome conflict"),
+            ([], True, "commit_outcome_unknown"),
+        ):
+            with self.subTest(expected=expected, same=same):
+                first = FakeConnection([])
+                fresh = first if same else FakeConnection(rows)
+                opened = []
+
+                @contextmanager
+                def scope(*, deadline):
+                    connection = (first, fresh)[len(opened)]
+                    opened.append(connection)
+                    yield connection
+
+                audit = SyntheticReconciliationAudit(scope)
+                with patch("postgres.reconciliation_audit.run_command_transaction",
+                           side_effect=ApiError(503, "commit_outcome_unknown")) as write, \
+                        patch("postgres.reconciliation_audit.run_read_transaction",
+                              side_effect=lambda conn, op, *, deadline: op()) as read:
+                    error = ValueError if expected == "outcome conflict" else ApiError
+                    with self.assertRaisesRegex(error, expected):
+                        audit(EVENT, deadline=RequestDeadline(10, clock=lambda: 1))
+                write.assert_called_once()
+                self.assertEqual(len(opened), 2)
+                self.assertEqual(read.call_count, 0 if same else 1)
+                self.assertEqual(len(fresh.calls), 0 if same else 1)
+                if not same:
+                    self.assertNotIn("INSERT", fresh.calls[0][0])
+
+        opened = []
+
+        @contextmanager
+        def scope(*, deadline):
+            opened.append(FakeConnection([]))
+            yield opened[-1]
+
+        # Construction, initial pre-lease check, then post-ambiguity check.
+        deadline = RequestDeadline(1, clock=iter((1, 1, 2)).__next__)
+        with patch("postgres.reconciliation_audit.run_command_transaction",
+                   side_effect=ApiError(503, "commit_outcome_unknown")):
+            with self.assertRaisesRegex(ApiError, "request_deadline_exceeded"):
+                SyntheticReconciliationAudit(scope)(EVENT, deadline=deadline)
+        self.assertEqual(len(opened), 1)
+
+    def test_non_ambiguous_audit_failure_is_not_observed_or_retried(self):
+        opened = []
+
+        @contextmanager
+        def scope(*, deadline):
+            opened.append(FakeConnection([]))
+            yield opened[-1]
+
+        with patch("postgres.reconciliation_audit.run_command_transaction",
+                   side_effect=ApiError(503, "transaction_lock_timeout")), \
+                patch("postgres.reconciliation_audit.run_read_transaction") as read:
+            with self.assertRaisesRegex(ApiError, "transaction_lock_timeout"):
+                SyntheticReconciliationAudit(scope)(
+                    EVENT, deadline=RequestDeadline(10, clock=lambda: 1),
+                )
+        self.assertEqual(len(opened), 1)
+        read.assert_not_called()
+
 @unittest.skipUnless(ENABLED, "set FUELOPS_POSTGRES_DSN to a disposable synthetic PostgreSQL database")
 class PostgresReconciliationAuditTests(unittest.TestCase):
     def setUp(self):
@@ -217,6 +317,62 @@ class PostgresReconciliationAuditTests(unittest.TestCase):
             "SELECT count(*) FROM fuelops_correction_reconciliation_audit"
         ).fetchone()[0], 1)
 
+
+    def test_lost_audit_commit_acknowledgement_is_observed_on_fresh_connection(self):
+        class LostCommitAcknowledgement:
+            """Commit the synthetic audit, then lose the acknowledgement."""
+            def __init__(self, connection):
+                self.connection = connection
+                self.info = connection.info
+
+            def execute(self, query, params=None):
+                return self.connection.execute(query, params)
+
+            def cancel_safe(self, *, timeout):
+                return self.connection.cancel_safe(timeout=timeout)
+
+            def close(self):
+                self.connection.close()
+
+            @contextmanager
+            def transaction(self):
+                with self.connection.transaction():
+                    yield
+                error = RuntimeError("synthetic audit transport secret")
+                error.sqlstate = "08006"
+                raise error
+
+        leases = []
+        opened = []
+
+        @contextmanager
+        def scope(*, deadline):
+            conn = self.connect()
+            pid = conn.info.backend_pid
+            opened.append(conn)
+            leases.append(("open", pid, conn))
+            try:
+                yield LostCommitAcknowledgement(conn) if len(opened) == 1 else conn
+            finally:
+                conn.close()
+                leases.append(("close", pid, conn))
+
+        audit = SyntheticReconciliationAudit(scope)
+        self.assertTrue(audit(EVENT, deadline=RequestDeadline(10)))
+        self.assertEqual([kind for kind, _, _ in leases],
+                         ["open", "close", "open", "close"])
+        self.assertNotEqual(leases[0][1], leases[2][1])
+        self.assertTrue(all(conn.closed for _, _, conn in leases))
+        self.assertEqual(self.db.execute(
+            """SELECT request_id, outcome
+                 FROM fuelops_correction_reconciliation_audit"""
+        ).fetchall(), [(REQUEST_ID, "not_observed")])
+        self.db.commit()
+        # An explicit identical replay remains a no-op, not another insert.
+        self.assertFalse(audit(EVENT, deadline=RequestDeadline(10)))
+        self.assertEqual(self.db.execute(
+            "SELECT count(*) FROM fuelops_correction_reconciliation_audit"
+        ).fetchone()[0], 1)
 
 if __name__ == "__main__":
     unittest.main()

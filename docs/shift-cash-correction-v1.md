@@ -758,3 +758,29 @@ failure without response changes. Disposable PostgreSQL tests prove persistence,
 idempotent replay, conflict rejection, database checks and append-only guards.
 Only synthetic IDs and disposable schemas are used; no production connection,
 credentials, live data, merge or deployment is part of this slice.
+
+## Read-only observation of an ambiguous synthetic audit commit
+
+The next bounded security boundary is the audit sink's **own** ambiguous
+COMMIT acknowledgement. The correction response has already been determined;
+this does not change command recovery or make audit delivery mandatory.
+
+When the append transaction reports 503 `commit_outcome_unknown`, the
+failed lease exits and is discarded. Under the **same** request deadline,
+the sink acquires one fresh trusted lease and performs one bounded read of
+the immutable request ID. It returns observed success only if the stored
+outcome exactly matches the validated event. A different outcome is a
+conflict; absence, expiry, a non-fresh lease or a failed read remains unknown.
+The INSERT is never replayed, no new request ID is generated, and absence is
+not proof of rollback. The gateway still treats every audit failure as
+best-effort and does not alter the correction response.
+
+Driver-independent tests cover release-before-fresh-acquisition, one write and
+one read, exact outcome matching, absence/conflict, same-connection rejection,
+deadline exhaustion and non-ambiguous failure. The disposable PostgreSQL test
+commits one synthetic audit fact, injects a lost acknowledgement, observes
+it on a distinct backend connection and verifies exactly one immutable row.
+This is not guaranteed delivery, production retention, archival, access control,
+monitoring or a production audit policy. Only synthetic IDs and disposable
+schemas are used; no live data, production connection, merge or deployment
+is part of this slice.
