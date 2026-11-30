@@ -219,7 +219,7 @@ class ReviewTests(unittest.TestCase):
 
         with patch("postgres.reconciliation_review.run_command_transaction",
                    side_effect=lambda connection, op, *, deadline: op()):
-            with self.assertRaisesRegex(ValueError, "conflicting reconciliation review route"):
+            with self.assertRaisesRegex(ValueError, "conflicting reconciliation review identity"):
                 SyntheticReconciliationAlertReview(conflict_scope).review(
                     ENTRY, deadline=deadline, reviewer_tenant="synthetic-tenant",
                     reviewer_actor="reviewer",
