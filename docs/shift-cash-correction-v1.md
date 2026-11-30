@@ -1021,3 +1021,58 @@ prove concurrent consumers create one confirmation and one receipt, a failure
 between confirmation and receipt safely redelivers the same key, completed
 entries disappear from pending reads, and confirmation facts are append-only
 and foreign-key guarded.
+
+
+## Synthetic fixed-policy alert routing evidence
+
+The next bounded monitoring workstream is an **opt-in synthetic routing
+boundary**, not production paging or an external destination. Migration
+`0008_reconciliation_alert_route.sql` adds an append-only route fact keyed
+by the existing confirmed delivery/outbox key. Its foreign key requires a
+committed synthetic delivery confirmation; its CHECK constraint enforces the
+same fixed outcome-to-route policy as the reference code:
+
+| Adverse outcome | Synthetic route |
+| --- | --- |
+| `conflict`, `non_fresh` | `security_review` |
+| `not_observed`, `unavailable` | `operations_review` |
+
+`SyntheticReconciliationAlertRouteSink` validates the canonical outbox entry,
+asks the injected synthetic delivery sink to confirm it, and then records the
+fixed route in a separate deadline-bound transaction. A new route returns
+`True`; the same route/key/threshold returns `False`. Unknown keys,
+mismatched thresholds, conflicting routes, invalid results, expiry and
+ambiguous commits fail closed. The route is never caller-selected. The
+one-shot consumer may use this sink in place of the confirmation-only sink;
+it acknowledges the outbox only after the route fact is confirmed. A crash
+after delivery but before route, or after route but before receipt, leaves
+the entry pending for explicit idempotent re-observation.
+
+```python
+from postgres.reconciliation_delivery import (
+    SyntheticReconciliationAlertConsumer, SyntheticReconciliationAlertSink,
+)
+from postgres.reconciliation_outbox import SyntheticReconciliationAlertOutbox
+from postgres.reconciliation_route import SyntheticReconciliationAlertRouteSink
+
+outbox = SyntheticReconciliationAlertOutbox(pool.lease)
+delivery = SyntheticReconciliationAlertSink(pool.lease)
+route_sink = SyntheticReconciliationAlertRouteSink(pool.lease, delivery)
+summary = SyntheticReconciliationAlertConsumer(outbox, route_sink).run_once(
+    deadline=deadline, limit=20,
+)
+```
+
+The route fact stores only the fixed outcome, window key, allowlisted route
+and database timestamp. No request ID, idempotency key, tenant, station,
+actor, shift, amount, SQLSTATE, driver detail, address or caller-selected
+destination is selected or emitted. Driver-independent tests cover policy,
+exact-key validation, ordering, idempotency, conflict, expiry, invalid
+results and unknown commits. Disposable PostgreSQL tests cover concurrent
+route/receipt creation, replay, immutable facts, foreign keys and policy
+checks. This is not external routing, paging, a scheduler, production
+monitoring, retention/deletion or access-control policy. Only synthetic IDs
+and isolated schemas are used; no production connection, live data, merge
+or deployment is part of this slice. Production routing, session/gateway
+configuration, audit retention/access controls, accounting/security review
+and UAT remain outstanding.
