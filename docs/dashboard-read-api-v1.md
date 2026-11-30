@@ -84,8 +84,35 @@ index availability. The PostgreSQL CI job provisions its own PostgreSQL 16
 service and synthetic-only credentials. No production DSN or real station
 facts are used.
 
-Production work remains: authenticated web/mobile loading, empty and error
-states; cursor UX and browser/device/accessibility/UAT testing; trusted
+Production work remains: trusted production session issuance and authenticated mobile loading, empty and error
+states; production cursor UX and browser/device/accessibility/UAT testing; trusted
 identity-provider and sink operations; privacy/security review, migration
 rollout policy, operational monitoring and deployment configuration. No
 production connection, credentials, merge or deployment is part of this slice.
+
+
+## Synthetic web preview client
+
+The opt-in `web/dashboard-api-preview.html` exercises the authenticated
+balance, movement and shift reads through `web/dashboard-read-client.mjs`.
+It uses same-origin session credentials, never accepts a browser Bearer token,
+and validates tenant consistency, station/product scope, fact ordering and
+bounded cursor responses. Movement and shift pages advance only with the
+server-returned cursor. The UI provides loading, empty, 401, 403 and unavailable
+states while preserving already-loaded pages when a later page fails.
+
+For isolated browser/API contract testing,
+`backend/postgres/dashboard_preview_host.py` serves an allowlisted set of
+assets and permits only GET requests to the dashboard read routes. Its
+injected session resolver is synthetic and test-only; it strips caller
+Authorization, principal and cookie values before the existing verified
+identity middleware receives the resolver-issued synthetic token. It is not
+a production session issuer or deployment host. The original offline web
+dashboard remains the default.
+
+The web client is tested with injected fetch responses; the host is tested
+against in-memory SQLite, synthetic identities and telemetry. Production
+session issuance, trusted OIDC verification/key rotation, mobile API client
+integration, real-host CSRF/session policy, operational monitoring,
+accessibility/browser/device UAT, privacy/security review and deployment
+configuration remain outstanding.

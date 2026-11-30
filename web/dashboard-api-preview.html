@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Synthetic same-origin authenticated FuelOps dashboard API preview">
+  <title>FuelOps | Authenticated API preview</title>
+  <link rel="stylesheet" href="./dashboard.css">
+</head>
+<body>
+  <header class="masthead">
+    <div>
+      <p class="eyebrow">FuelOps / Synthetic reference</p>
+      <h1>Authenticated dashboard preview</h1>
+      <p class="subtitle">Same-origin, read-only stock and shift API</p>
+    </div>
+    <span class="badge">SYNTHETIC DATA</span>
+  </header>
+  <main>
+    <section class="scope" aria-labelledby="scope-title">
+      <h2 id="scope-title">Authorized scope</h2>
+      <form id="scope-form">
+        <div class="selectors">
+          <label for="station">Station
+            <input id="station" name="station" value="station-1"
+                   pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" maxlength="64" required>
+          </label>
+          <label for="product">Product
+            <input id="product" name="product" value="diesel"
+                   pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" maxlength="64" required>
+          </label>
+        </div>
+        <button type="submit">Load dashboard</button>
+      </form>
+      <p id="scope-status" role="status" aria-live="polite">Select a scope and load the synthetic API.</p>
+    </section>
+    <section aria-labelledby="balance-title">
+      <h2 id="balance-title">Current stock balance</h2>
+      <p id="balance" class="metric">—</p>
+    </section>
+    <section aria-labelledby="movement-title">
+      <h2 id="movement-title">Movement facts</h2>
+      <div class="table-wrap">
+        <table>
+          <caption>Current server page · append-only facts</caption>
+          <thead><tr><th scope="col">Fact ID</th><th scope="col">Kind</th><th scope="col">Quantity</th><th scope="col">Reference</th><th scope="col">Actor</th></tr></thead>
+          <tbody id="movements"><tr><td colspan="5">No page loaded.</td></tr></tbody>
+        </table>
+      </div>
+      <p id="movement-status" role="status" aria-live="polite">No movement page loaded.</p>
+      <button id="more-movements" type="button" disabled>Load more movements</button>
+    </section>
+    <section aria-labelledby="shift-title">
+      <h2 id="shift-title">Shift lifecycle</h2>
+      <label for="shift">Shift
+        <select id="shift" disabled><option value="">Load shifts first</option></select>
+      </label>
+      <p id="shift-status" role="status" aria-live="polite">No shift page loaded.</p>
+      <button id="more-shifts" type="button" disabled>Load more shifts</button>
+      <dl class="facts">
+        <div><dt>State</dt><dd id="shift-state">—</dd></div>
+        <div><dt>Opening meter</dt><dd id="opening-meter">—</dd></div>
+        <div><dt>Opening actor</dt><dd id="opening-actor">—</dd></div>
+        <div><dt>Meter volume</dt><dd id="meter-volume">—</dd></div>
+        <div><dt>Ledger dispensed</dt><dd id="ledger-volume">—</dd></div>
+        <div><dt>Volume variance</dt><dd id="volume-variance">—</dd></div>
+        <div><dt>Expected cash</dt><dd id="expected-cash">—</dd></div>
+        <div><dt>Collected cash</dt><dd id="collected-cash">—</dd></div>
+        <div><dt>Cash variance</dt><dd id="cash-variance">—</dd></div>
+        <div><dt>Close actor</dt><dd id="close-actor">—</dd></div>
+        <div><dt>Approval actor</dt><dd id="approval-actor">—</dd></div>
+      </dl>
+    </section>
+  </main>
+  <footer>Same-origin session boundary · GET only · No browser bearer token, writes, storage or deployment</footer>
+  <script type="module" src="./dashboard-api-preview.mjs"></script>
+</body>
+</html>
