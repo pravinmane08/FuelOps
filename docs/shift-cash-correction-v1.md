@@ -857,3 +857,56 @@ bounded output and read-only SQL; disposable PostgreSQL tests prove two separate
 synthetic worker sinks aggregate only committed in-window facts without exposing
 request identities. Only synthetic claims, IDs and isolated schemas are used;
 no production connection, live data, merge or deployment is part of this slice.
+
+
+## Synthetic cross-worker reconciliation alert claims
+
+The next bounded monitoring boundary is an **opt-in synthetic claim**, not
+production delivery. `backend/postgres/reconciliation_claim.py` atomically
+claims qualifying adverse outcomes from the shared committed audit facts
+once per outcome and fixed database-time window. It complements the
+read-only rolling aggregate; it does not change the correction gateway,
+command response, process-local monitor or audit sink.
+
+```python
+from postgres.reconciliation_claim import SyntheticReconciliationAlertClaims
+
+claims = SyntheticReconciliationAlertClaims(
+    pool.lease, threshold=3, window_seconds=60,
+)
+new_claims = claims.claim(deadline=deadline)
+```
+
+Migration `0005_reconciliation_alert_claim.sql` adds an append-only synthetic
+claim table. Its unique key is `(outcome, window_seconds, window_start)`;
+the threshold and database transaction timestamp are recorded as evidence of
+the winning policy. The claim query uses PostgreSQL `transaction_timestamp()`
+and an epoch-aligned, integer 1–3600-second tumbling window, counts only
+committed in-window adverse facts, and inserts qualifying outcomes with
+`ON CONFLICT DO NOTHING`. Concurrent workers can return only the claims they
+actually inserted. Changing the threshold cannot re-claim an outcome in the
+same window; a different configured window size has a distinct key. Results
+are validated and deterministically ordered, with only a fixed event name,
+outcome, saturated threshold count and configured window. No request ID, key,
+tenant, station, actor, shift, amount, SQLSTATE or driver detail is selected
+or emitted.
+
+The same request deadline bounds acquisition and the transaction. A known
+transaction abort follows the existing bounded retry policy; an ambiguous
+commit remains unknown and is not replayed by this boundary. A committed
+claim can therefore be unreported if the acknowledgement or downstream
+consumer fails. It is **not** a delivery receipt, durable outbox, paging
+decision, retention policy, access-control policy or production monitoring.
+No scheduler, HTTP route, sink, automatic correction replay or production
+connection is introduced.
+
+Driver-independent contracts cover configuration and expiry before
+acquisition, fixed SQL and bounded output, invalid results, one transaction
+and unknown-commit behavior. Disposable PostgreSQL tests use two concurrent
+synthetic workers to prove one claim per outcome/window, threshold and
+matched/old/future exclusion, repeated observation, changed threshold,
+distinct window configuration and append-only/database guards. Only synthetic
+IDs and isolated schemas are used; production monitoring/routing, audit
+retention/access controls, session/gateway configuration, accounting/security
+review and UAT remain outstanding. No production connection, live data,
+merge or deployment is part of this slice.
