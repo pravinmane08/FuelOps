@@ -237,9 +237,10 @@ class PostgresPreviewHostTests(unittest.TestCase):
                                      method="POST", cookie=cookie)[0], 405)
         self.assertEqual(self.leases, ["acquired", "released"] * 6)
         self.assertEqual([event["route"] for event in events],
-                         ["shift.correction", "shift.correction_outcome",
+                         ["shift.correction", "shift.correction",  # unauthenticated read
                           "shift.correction_outcome", "shift.correction_outcome",
-                          "shift.correction_outcome", "shift.correction", "shift.correction"])
+                          "shift.correction_outcome", "shift.correction_outcome",
+                          "shift.correction", "shift.correction"])
         self.assertNotIn("synthetic-viewer-token", json.dumps(events))
         self.assertNotIn("fix-1", json.dumps(events))
         self.assertEqual(self.db.execute(
