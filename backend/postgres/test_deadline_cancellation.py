@@ -1,4 +1,5 @@
 """Driver-independent deadline watchdog contracts; synthetic connections only."""
+from contextlib import contextmanager
 import threading
 import time
 import unittest
@@ -69,6 +70,59 @@ class DeadlineCancellationTests(unittest.TestCase):
                                  deadline=RequestDeadline(1))
         self.assertEqual(db.info.transaction_status.name, "IDLE")
         self.assertEqual(db.settings, [])
+
+    def test_commit_watchdog_fails_unknown_and_discards_without_retry(self):
+        class BlockingCommitConnection(BlockingConnection):
+            @contextmanager
+            def transaction(self):
+                self.entries += 1
+                self.info.transaction_status.name = "INTRANS"
+                try:
+                    yield
+                    if not self.cancelled.wait(2):
+                        raise AssertionError("commit watchdog did not fire")
+                    # Even a successful driver return after cancellation is
+                    # ambiguous: the server may have committed.
+                finally:
+                    self.info.transaction_status.name = "IDLE"
+
+        for fail_cancel in (False, True):
+            with self.subTest(fail_cancel=fail_cancel):
+                db = BlockingCommitConnection(fail_cancel=fail_cancel)
+                calls, delays = [], []
+                with self.assertRaises(ApiError) as caught:
+                    run_command_transaction(
+                        db, lambda: calls.append("command") or "fact",
+                        sleep=delays.append, deadline=RequestDeadline(0.03),
+                    )
+                self.assertEqual((caught.exception.status, caught.exception.code),
+                                 (503, "commit_outcome_unknown"))
+                self.assertEqual(calls, ["command"])
+                self.assertEqual(delays, [])
+                self.assertEqual(db.entries, 1)
+                self.assertEqual(db.calls, [(CANCEL_TIMEOUT_SECONDS, "INTRANS")])
+                self.assertTrue(db.closed)
+                self.assertNotIn("secret", str(caught.exception))
+
+    def test_commit_watchdog_is_disarmed_before_lease_reuse(self):
+        db = BlockingConnection()
+        self.assertEqual(run_command_transaction(
+            db, lambda: "fact", deadline=RequestDeadline(0.05)), "fact")
+        time.sleep(0.08)
+        self.assertEqual(db.calls, [])
+        self.assertFalse(db.closed)
+        self.assertEqual(run_read_transaction(db, lambda: "read"), "read")
+
+    def test_body_failure_never_arms_commit_watchdog(self):
+        db = BlockingConnection()
+        with self.assertRaises(SqlStateError):
+            run_command_transaction(
+                db, lambda: (_ for _ in ()).throw(SqlStateError("23505")),
+                deadline=RequestDeadline(0.05),
+            )
+        time.sleep(0.08)
+        self.assertEqual(db.calls, [])
+        self.assertFalse(db.closed)
 
 
 if __name__ == "__main__":

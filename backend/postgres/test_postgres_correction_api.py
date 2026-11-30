@@ -220,6 +220,44 @@ class PostgresCorrectionApiTests(unittest.TestCase):
             holder.close()
         self.assertEqual(self.command(app)[0], "201 Created")
 
+    def test_deferred_commit_cancellation_is_unknown_and_not_retried(self):
+        self.seed_close()
+        # A synthetic deferred constraint trigger blocks only at COMMIT,
+        # after the correction statement and transaction body have completed.
+        self.db.execute("""
+            CREATE FUNCTION fuelops_delay_correction_commit()
+            RETURNS trigger LANGUAGE plpgsql AS $
+            BEGIN
+                PERFORM pg_sleep(8);
+                RETURN NEW;
+            END;
+            $;
+            CREATE CONSTRAINT TRIGGER fuelops_delay_correction_commit
+            AFTER INSERT ON fuelops_shift_cash_correction
+            DEFERRABLE INITIALLY DEFERRED
+            FOR EACH ROW EXECUTE FUNCTION fuelops_delay_correction_commit();
+        """)
+        self.db.commit()
+        app = application(self.db, deadline=RequestDeadline(2))
+        started = time.monotonic()
+        status, body = self.command(app)
+        elapsed = time.monotonic() - started
+        self.assertEqual((status, body), (
+            "503 Service Unavailable", {"error": "commit_outcome_unknown"},
+        ))
+        self.assertLess(elapsed, 6)
+        self.assertTrue(self.db.closed)
+        # A fresh connection may observe absence, but the API never treats
+        # that observation as proof of rollback or automatically replays.
+        fresh = self.connect()
+        try:
+            self.assertEqual(fresh.execute(
+                "SELECT count(*) FROM fuelops_shift_cash_correction"
+            ).fetchone()[0], 0)
+        finally:
+            fresh.close()
+
+
     def test_server_statement_timeout_fails_closed_and_rolls_back(self):
         self.seed_close()
 

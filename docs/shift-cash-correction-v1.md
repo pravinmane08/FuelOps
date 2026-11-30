@@ -784,3 +784,37 @@ This is not guaranteed delivery, production retention, archival, access control,
 monitoring or a production audit policy. Only synthetic IDs and disposable
 schemas are used; no live data, production connection, merge or deployment
 is part of this slice.
+
+
+
+## Synthetic commit-phase cancellation and unknown outcomes
+
+The next bounded transport/commit boundary is a **synthetic, best-effort**
+COMMIT watchdog for the PostgreSQL command transaction. Statement
+cancellation remains separate: its watchdog is cancelled and joined before
+COMMIT begins. Only after the command body completes does
+`cancel_commit_at_deadline` arm against the **same** monotonic request
+deadline. The transaction context then owns COMMIT.
+
+If the commit watchdog fires, the driver receives one bounded
+`cancel_safe(timeout=1.0)` request. The watchdog is joined before the
+connection can be released; the connection is closed/discarded and the command
+returns 503 `commit_outcome_unknown` without retry, even if the driver reports
+success or cancellation fails. A cancellation request can race a committed
+transaction; it is **not** proof of rollback. Only explicit same-key
+observation/replay on a fresh trusted lease may resolve the outcome. A
+serialization/deadlock abort received before the watchdog fires retains the
+existing bounded retry policy. No watchdog can target a later pooled lease.
+
+Driver-independent tests cover a blocked commit, cancellation failure, no
+retry, successful-return ambiguity, body failure before arming and no late
+cancellation after lease reuse. A disposable PostgreSQL test installs a
+synthetic deferred constraint trigger that blocks at COMMIT, verifies the
+request deadline cancels it, closes the connection and returns unknown without
+replay. A fresh read observes the fixture state only; absence is not promoted
+to a rollback guarantee. This is not a hard transport deadline: a broken or
+uninterruptible driver may outlive the cancellation timeout. Production
+transport cancellation, gateway/session configuration, monitoring, audit
+retention, accounting/security review and UAT remain outstanding. Only
+synthetic claims and disposable schemas are used; no production connection,
+live data, merge or deployment is part of this slice.

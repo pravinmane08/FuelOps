@@ -8,7 +8,7 @@ explicit same-key replay on a fresh connection may resolve it.
 """
 import time
 
-from postgres.deadline_cancellation import cancel_at_deadline
+from postgres.deadline_cancellation import cancel_at_deadline, cancel_commit_at_deadline
 from stock_api import ApiError
 
 RETRYABLE_SQLSTATES = frozenset(("40001", "40P01"))
@@ -92,17 +92,18 @@ def run_command_transaction(connection, operation, *, sleep=time.sleep, deadline
         commit_pending = False
         try:
             _check_deadline(deadline)
-            with connection.transaction():
-                # The watchdog is joined before commit. A fired cancellation
-                # rolls back; it can never target a subsequent pooled lease.
-                with cancel_at_deadline(connection, deadline):
-                    _set_local_timeouts(connection, deadline)
-                    _check_deadline(deadline)
-                    result = operation()
-                    # Check before commit, not after a successful commit.
-                    _check_deadline(deadline)
-                # The body completed; the transaction context now owns COMMIT.
-                commit_pending = True
+            # The statement watchdog is joined before COMMIT. A separate
+            # watchdog is armed only for transaction exit; if it fires, even
+            # a successful return cannot establish the commit outcome.
+            with cancel_commit_at_deadline(connection, deadline) as arm_commit:
+                with connection.transaction():
+                    with cancel_at_deadline(connection, deadline):
+                        _set_local_timeouts(connection, deadline)
+                        _check_deadline(deadline)
+                        result = operation()
+                        _check_deadline(deadline)
+                    commit_pending = True
+                    arm_commit()
             return result
         except Exception as exc:
             _raise_timeout(exc)
