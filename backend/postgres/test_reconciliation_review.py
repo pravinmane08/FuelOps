@@ -91,8 +91,8 @@ class ReviewTests(unittest.TestCase):
         key = ("conflict", 60, START, 2)
         self.assertEqual(conn.calls, [
             (PENDING_REVIEW_SQL, (1,)),
-            (REVIEW_SQL, ("synthetic-tenant", "reviewer", *key)),
-            (REVIEW_SQL, ("synthetic-tenant", "reviewer", *key)),
+            (REVIEW_SQL, ("synthetic-tenant", "reviewer", *key, "security_review")),
+            (REVIEW_SQL, ("synthetic-tenant", "reviewer", *key, "security_review")),
             (REVIEW_EXISTS_SQL, key),
         ])
         self.assertEqual(calls, [deadline] * 3)
