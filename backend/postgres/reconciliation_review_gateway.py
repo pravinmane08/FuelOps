@@ -112,8 +112,13 @@ def application(connection_scope, verifier, issuer, audience, emit, *,
             except ValueError:
                 raise ApiError(400, "invalid_review_entry") from None
             deadline = RequestDeadline(request_timeout, clock=deadline_clock)
+            principal = environ.get("fuelops.principal")
             try:
-                created = review.review(entry, deadline=deadline)
+                created = review.review(
+                    entry, deadline=deadline,
+                    reviewer_tenant=principal.tenant,
+                    reviewer_actor=principal.actor,
+                )
             except ValueError:
                 # Unknown/mismatched canonical keys and invalid database
                 # results fail closed without exposing driver or key detail.

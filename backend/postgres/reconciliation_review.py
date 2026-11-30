@@ -1,13 +1,16 @@
 """Bounded synthetic review queue for fixed-policy routed alert evidence.
 
-This is an explicit database review marker, not an operator identity, external
-paging acknowledgement, scheduler, or production access-control policy.
+New markers include the verified reviewer identity supplied by the trusted
+gateway. This is not an external paging acknowledgement or production policy.
 """
+import re
+
 from postgres.reconciliation_outbox import _entry, entry_key
 from postgres.reconciliation_route import ROUTES
 from postgres.transaction_retry import run_command_transaction, run_read_transaction
 
 _EVENT = "correction_reconciliation_alert_review"
+_REVIEWER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 PENDING_REVIEW_SQL = """
     SELECT r.outcome, r.window_seconds, r.window_start, c.threshold, r.route
@@ -22,8 +25,8 @@ PENDING_REVIEW_SQL = """
 """
 REVIEW_SQL = """
     INSERT INTO fuelops_correction_alert_review
-        (outcome, window_seconds, window_start)
-    SELECT r.outcome, r.window_seconds, r.window_start
+        (outcome, window_seconds, window_start, reviewer_tenant, reviewer_actor)
+    SELECT r.outcome, r.window_seconds, r.window_start, %s, %s
       FROM fuelops_correction_alert_route AS r
       JOIN fuelops_correction_reconciliation_alert_claim AS c
         USING (outcome, window_seconds, window_start)
@@ -33,7 +36,7 @@ REVIEW_SQL = """
     RETURNING outcome
 """
 REVIEW_EXISTS_SQL = """
-    SELECT r.route
+    SELECT r.route, v.reviewer_tenant, v.reviewer_actor
       FROM fuelops_correction_alert_review AS v
       JOIN fuelops_correction_alert_route AS r
         USING (outcome, window_seconds, window_start)
@@ -94,27 +97,40 @@ class SyntheticReconciliationAlertReview:
 
             return run_read_transaction(connection, read, deadline=deadline)
 
-    def review(self, entry, *, deadline):
-        """Append one review marker; an identical replay is a no-op.
+    def review(self, entry, *, deadline, reviewer_tenant, reviewer_actor):
+        """Append one marker attributed to the verified reviewer.
 
-        An unknown route, mismatched threshold or route, invalid result, or
-        ambiguous commit fails closed. A successful marker is not proof that
-        a person saw an alert or that any external system received it.
+        The caller must pass tenant and actor from the trusted verified
+        principal, never from request data. An exact same-reviewer replay is
+        a no-op. A different reviewer cannot replace the first attribution.
+        Unknown/mismatched entries, invalid results and ambiguous commits fail
+        closed. A marker is not proof that a person saw an alert externally.
         """
         key = _review_entry(entry)
+        if (not isinstance(reviewer_tenant, str)
+                or not _REVIEWER_ID.fullmatch(reviewer_tenant)
+                or not isinstance(reviewer_actor, str)
+                or not _REVIEWER_ID.fullmatch(reviewer_actor)):
+            raise ValueError("verified reviewer identity is required")
         deadline.remaining()
         with self.connection_scope(deadline=deadline) as connection:
             def write():
-                row = connection.execute(REVIEW_SQL, key).fetchone()
+                row = connection.execute(
+                    REVIEW_SQL, (*key, reviewer_tenant, reviewer_actor),
+                ).fetchone()
                 if row is not None:
                     if row != (entry["outcome"],):
                         raise ValueError("invalid reconciliation review result")
                     return True
                 prior = connection.execute(REVIEW_EXISTS_SQL, key[:4]).fetchone()
-                if prior == (entry["route"],):
+                if prior == (entry["route"], reviewer_tenant, reviewer_actor):
+                    return False
+                # Rows written before attribution was introduced remain
+                # explicitly unattributed; never invent or backfill an actor.
+                if prior == (entry["route"], None, None):
                     return False
                 if prior is not None:
-                    raise ValueError("conflicting reconciliation review route")
+                    raise ValueError("conflicting reconciliation review identity")
                 raise ValueError("unknown reconciliation review entry")
 
             return run_command_transaction(connection, write, deadline=deadline)

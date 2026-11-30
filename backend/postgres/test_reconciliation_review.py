@@ -64,7 +64,8 @@ class ReviewTests(unittest.TestCase):
         deadline = RequestDeadline(10, clock=lambda: 1)
         conn = Connection([
             [("conflict", 60, START, 2, "security_review")],
-            ("conflict",), None, ("security_review",),
+            ("conflict",), None,
+            ("security_review", "synthetic-tenant", "reviewer"),
         ])
         calls = []
 
@@ -79,13 +80,19 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(review.pending(deadline=deadline, limit=1), [ENTRY])
         with patch("postgres.reconciliation_review.run_command_transaction",
                    side_effect=lambda connection, op, *, deadline: op()):
-            self.assertTrue(review.review(ENTRY, deadline=deadline))
-            self.assertFalse(review.review(ENTRY, deadline=deadline))
+            self.assertTrue(review.review(
+                ENTRY, deadline=deadline, reviewer_tenant="synthetic-tenant",
+                reviewer_actor="reviewer",
+            ))
+            self.assertFalse(review.review(
+                ENTRY, deadline=deadline, reviewer_tenant="synthetic-tenant",
+                reviewer_actor="reviewer",
+            ))
         key = ("conflict", 60, START, 2)
         self.assertEqual(conn.calls, [
             (PENDING_REVIEW_SQL, (1,)),
-            (REVIEW_SQL, (*key, "security_review")),
-            (REVIEW_SQL, (*key, "security_review")),
+            (REVIEW_SQL, (*key, "security_review", "synthetic-tenant", "reviewer")),
+            (REVIEW_SQL, (*key, "security_review", "synthetic-tenant", "reviewer")),
             (REVIEW_EXISTS_SQL, key),
         ])
         self.assertEqual(calls, [deadline] * 3)
@@ -95,6 +102,55 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("c.threshold = %s", REVIEW_SQL)
         self.assertIn("r.route = %s", REVIEW_SQL)
         self.assertNotIn("request_id", PENDING_REVIEW_SQL + REVIEW_SQL)
+
+
+    def test_reviewer_identity_is_required_and_bound_to_first_marker(self):
+        deadline = RequestDeadline(10, clock=lambda: 1)
+        acquisitions = []
+
+        @contextmanager
+        def scope(*, deadline):
+            acquisitions.append(deadline)
+            yield Connection([])
+
+        review = SyntheticReconciliationAlertReview(scope)
+        for tenant, actor in (
+            ("", "reviewer"), ("synthetic-tenant", "bad actor"),
+            (None, "reviewer"), ("synthetic-tenant", None),
+        ):
+            with self.assertRaises(ValueError):
+                review.review(
+                    ENTRY, deadline=deadline, reviewer_tenant=tenant,
+                    reviewer_actor=actor,
+                )
+        self.assertEqual(acquisitions, [])
+
+        conn = Connection([
+            ("conflict",), None, ("security_review", "tenant-a", "reviewer-a"),
+            None, ("security_review", "tenant-a", "reviewer-a"),
+        ])
+
+        @contextmanager
+        def attributed_scope(*, deadline):
+            acquisitions.append(deadline)
+            yield conn
+
+        attributed = SyntheticReconciliationAlertReview(attributed_scope)
+        with patch("postgres.reconciliation_review.run_command_transaction",
+                   side_effect=lambda connection, op, *, deadline: op()):
+            self.assertTrue(attributed.review(
+                ENTRY, deadline=deadline, reviewer_tenant="tenant-a",
+                reviewer_actor="reviewer-a",
+            ))
+            self.assertFalse(attributed.review(
+                ENTRY, deadline=deadline, reviewer_tenant="tenant-a",
+                reviewer_actor="reviewer-a",
+            ))
+            with self.assertRaisesRegex(ValueError, "conflicting reconciliation review identity"):
+                attributed.review(
+                    ENTRY, deadline=deadline, reviewer_tenant="tenant-b",
+                    reviewer_actor="reviewer-b",
+                )
 
     def test_invalid_entries_results_deadlines_and_unknown_commit(self):
         deadline = RequestDeadline(10, clock=lambda: 1)
@@ -116,12 +172,18 @@ class ReviewTests(unittest.TestCase):
             {key: value for key, value in ENTRY.items() if key != "route"},
         ):
             with self.assertRaises(ValueError):
-                review.review(entry, deadline=deadline)
+                review.review(
+                    entry, deadline=deadline, reviewer_tenant="synthetic-tenant",
+                    reviewer_actor="reviewer",
+                )
         self.assertEqual(acquisitions, [])
         ticks = iter((1, 2))
         expired = RequestDeadline(1, clock=ticks.__next__)
         with self.assertRaisesRegex(ApiError, "request_deadline_exceeded"):
-            review.review(ENTRY, deadline=expired)
+            review.review(
+                ENTRY, deadline=expired, reviewer_tenant="synthetic-tenant",
+                reviewer_actor="reviewer",
+            )
         self.assertEqual(acquisitions, [])
         with self.assertRaises(ValueError):
             SyntheticReconciliationAlertReview(None)
@@ -137,16 +199,22 @@ class ReviewTests(unittest.TestCase):
 
         @contextmanager
         def conflict_scope(*, deadline):
-            yield Connection([None, ("operations_review",)])
+            yield Connection([None, ("operations_review", "synthetic-tenant", "reviewer")])
 
         with patch("postgres.reconciliation_review.run_command_transaction",
                    side_effect=lambda connection, op, *, deadline: op()):
             with self.assertRaisesRegex(ValueError, "conflicting reconciliation review route"):
-                SyntheticReconciliationAlertReview(conflict_scope).review(ENTRY, deadline=deadline)
+                SyntheticReconciliationAlertReview(conflict_scope).review(
+                    ENTRY, deadline=deadline, reviewer_tenant="synthetic-tenant",
+                    reviewer_actor="reviewer",
+                )
         with patch("postgres.reconciliation_review.run_command_transaction",
                    side_effect=ApiError(503, "commit_outcome_unknown")) as transaction:
             with self.assertRaisesRegex(ApiError, "commit_outcome_unknown"):
-                review.review(ENTRY, deadline=deadline)
+                review.review(
+                    ENTRY, deadline=deadline, reviewer_tenant="synthetic-tenant",
+                    reviewer_actor="reviewer",
+                )
         transaction.assert_called_once()
 
 
@@ -212,22 +280,38 @@ class PostgresReviewTests(unittest.TestCase):
 
         def concurrent_review():
             barrier.wait(timeout=5)
-            return review.review(first, deadline=deadline)
+            return review.review(
+                first, deadline=deadline, reviewer_tenant="synthetic-tenant",
+                reviewer_actor="reviewer",
+            )
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             futures = [executor.submit(concurrent_review) for _ in range(2)]
             results = [future.result(timeout=15) for future in futures]
         self.assertEqual(sorted(results), [False, True])
-        self.assertFalse(review.review(first, deadline=deadline))
+        self.assertFalse(review.review(
+            first, deadline=deadline, reviewer_tenant="synthetic-tenant",
+            reviewer_actor="reviewer",
+        ))
         remaining = review.pending(deadline=deadline)
         self.assertEqual(len(remaining), 1)
         self.assertEqual(remaining[0]["route"], "operations_review")
         with self.assertRaisesRegex(ValueError, "unknown reconciliation review entry"):
-            review.review({**remaining[0], "count": 3}, deadline=deadline)
-        self.assertTrue(review.review(remaining[0], deadline=deadline))
+            review.review(
+                {**remaining[0], "count": 3}, deadline=deadline,
+                reviewer_tenant="synthetic-tenant", reviewer_actor="reviewer",
+            )
+        self.assertTrue(review.review(
+            remaining[0], deadline=deadline, reviewer_tenant="synthetic-tenant",
+            reviewer_actor="reviewer",
+        ))
         self.assertEqual(review.pending(deadline=deadline), [])
         table = "fuelops_correction_alert_review"
-        for statement in ("UPDATE " + table + " SET outcome = outcome", "DELETE FROM " + table):
+        for statement in (
+            "UPDATE " + table + " SET outcome = outcome",
+            "UPDATE " + table + " SET reviewer_actor = 'other-reviewer'",
+            "DELETE FROM " + table,
+        ):
             with self.assertRaisesRegex(psycopg.Error, "append-only"):
                 with self.db.transaction():
                     self.db.execute(statement)
@@ -241,6 +325,14 @@ class PostgresReviewTests(unittest.TestCase):
         self.assertEqual(self.db.execute(
             "SELECT count(*) FROM fuelops_correction_alert_review"
         ).fetchone()[0], 2)
+        self.assertEqual(self.db.execute(
+            """SELECT reviewer_tenant, reviewer_actor
+                 FROM fuelops_correction_alert_review
+                ORDER BY outcome"""
+        ).fetchall(), [
+            ("synthetic-tenant", "reviewer"),
+            ("synthetic-tenant", "reviewer"),
+        ])
         self.db.commit()
         self.assertTrue(all(conn.closed for conn in leases))
 

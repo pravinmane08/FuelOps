@@ -127,7 +127,8 @@ class GatewayTests(unittest.TestCase):
     def test_bounded_queue_and_idempotent_marker(self):
         app = self.make_app([
             [("conflict", 60, START, 2, "security_review")],
-            ("conflict",), None, ("security_review",),
+            ("conflict",), None,
+            ("security_review", "synthetic-tenant", "reviewer"),
         ])
         with patch("postgres.reconciliation_review.run_read_transaction",
                    side_effect=lambda connection, op, *, deadline: op()), \
@@ -260,6 +261,10 @@ class PostgresGatewayTests(unittest.TestCase):
         self.assertTrue(all(conn.closed for conn in self.leases))
         self.assertEqual(self.db.execute(
             "SELECT count(*) FROM fuelops_correction_alert_review").fetchone()[0], 1)
+        self.assertEqual(self.db.execute(
+            """SELECT reviewer_tenant, reviewer_actor
+                 FROM fuelops_correction_alert_review"""
+        ).fetchone(), ("synthetic-tenant", "reviewer"))
         self.db.commit()
 
 

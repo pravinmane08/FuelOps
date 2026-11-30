@@ -1158,13 +1158,19 @@ from postgres.reconciliation_review import SyntheticReconciliationAlertReview
 review = SyntheticReconciliationAlertReview(pool.lease)
 for entry in review.pending(deadline=deadline, limit=20):
     # A synthetic reviewer explicitly records the fixed route/key only.
-    review.review(entry, deadline=deadline)
+    review.review(
+        entry, deadline=deadline,
+        reviewer_tenant="synthetic-tenant", reviewer_actor="reviewer",
+    )
 ```
 
-The review marker contains only the fixed outcome/window key and database
-review timestamp. No request ID, idempotency key, tenant, station, actor,
-shift, amount, SQLSTATE, driver detail, address or caller-selected destination
-is selected or stored. It is not proof a person saw an alert, an external
+The review marker contains the fixed outcome/window key, database review
+timestamp, and the verified reviewer tenant/actor supplied by the trusted
+gateway. Migration 0010 leaves markers created before attribution explicitly
+unattributed (both identity columns NULL); it does not invent or backfill an
+actor. The pending queue never returns reviewer identity. No request ID,
+idempotency key, station, shift, amount, SQLSTATE, driver detail, address or
+caller-selected destination is selected or stored. It is not proof a person saw an alert, an external
 receipt, a production retention/deletion policy, or a substitute for security
 review. No correction response, HTTP route, background loop, production
 connection, live data, merge or deployment is introduced.
@@ -1222,9 +1228,13 @@ validation/acquisition, bounded query and canonical body validation,
 idempotency, ambiguous commits and secret-safe telemetry. Disposable
 PostgreSQL coverage proves a routed synthetic claim is visible only to the
 configured reviewer, is marked once and disappears from the pending queue.
-The marker still contains no reviewer identity and is not evidence that a
-person saw an alert. Production session/gateway configuration, external
-routing/paging, retention/deletion and access-control review, accounting and
-security review, browser/device UAT and deployment remain outstanding.
+New markers persist the verified reviewer tenant and actor in the same
+append-only row as the review fact; exact replay by that reviewer is a no-op,
+and a different identity cannot overwrite the first attribution. Legacy
+markers remain explicitly unattributed. This improves audit provenance but
+does not prove that a person saw an alert or that an external system received
+it. Production session/gateway configuration, external routing/paging,
+retention/deletion and access-control review, accounting and security review,
+browser/device UAT and deployment remain outstanding.
 Only synthetic claims, IDs and disposable schemas are used; no production
 connection, live data, merge or deployment is part of this slice.
