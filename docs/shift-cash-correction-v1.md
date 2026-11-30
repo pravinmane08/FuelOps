@@ -1076,3 +1076,58 @@ and isolated schemas are used; no production connection, live data, merge
 or deployment is part of this slice. Production routing, session/gateway
 configuration, audit retention/access controls, accounting/security review
 and UAT remain outstanding.
+
+
+## Explicit synthetic reconciliation orchestration
+
+The next bounded monitoring boundary is an **explicit, synchronous
+claim-and-consume pass**, not a scheduler or production monitoring service.
+`backend/postgres/reconciliation_orchestration.py` composes the existing
+cross-worker claim boundary with the durable outbox, fixed-policy route sink
+and one-shot consumer. It does not run inside the correction gateway or change
+a correction response.
+
+```python
+from postgres.reconciliation_claim import SyntheticReconciliationAlertClaims
+from postgres.reconciliation_delivery import (
+    SyntheticReconciliationAlertConsumer, SyntheticReconciliationAlertSink,
+)
+from postgres.reconciliation_orchestration import SyntheticReconciliationAlertRun
+from postgres.reconciliation_outbox import SyntheticReconciliationAlertOutbox
+from postgres.reconciliation_route import SyntheticReconciliationAlertRouteSink
+
+claims = SyntheticReconciliationAlertClaims(pool.lease, threshold=3, window_seconds=60)
+outbox = SyntheticReconciliationAlertOutbox(pool.lease)
+delivery = SyntheticReconciliationAlertSink(pool.lease)
+route = SyntheticReconciliationAlertRouteSink(pool.lease, delivery)
+consumer = SyntheticReconciliationAlertConsumer(outbox, route)
+summary = SyntheticReconciliationAlertRun(claims, consumer).run_once(
+    deadline=deadline, limit=20,
+)
+```
+
+The limit is validated before any claim side effect. The same request deadline
+bounds the claim and consumer; an expired deadline, invalid claim result,
+claim failure or ambiguous claim commit stops before consumption. A consumer
+failure does not roll back committed claims or outbox entries. A later
+**explicit** invocation runs the consumer even when it creates no new claims,
+so it can recover older pending entries through the idempotent route and
+receipt boundaries. A partial batch is not represented as success; completed
+entries remain completed and unacknowledged entries remain pending.
+
+The returned summary contains only the fixed event name and bounded counts:
+new claims, observed entries, new confirmations and new receipts. It contains
+no outcome/window keys, request IDs, idempotency keys, tenant, station, actor,
+shift, amount, SQLSTATE or driver detail. It is not an external delivery
+receipt, scheduler, paging policy, production monitoring, retention/deletion
+or access-control policy. No automatic correction replay, HTTP route,
+production connection, live data, merge or deployment is introduced.
+
+Driver-independent contracts cover limit-before-side-effect validation, shared
+deadline and ordering, bounded/secret-safe summaries, invalid results,
+unknown commits, expiry between claim and consumption and recovery when no
+new claim is created. The disposable PostgreSQL test proves a failed route
+leaves committed claims pending, a later explicit run drains them exactly once,
+and a repeated run is empty. Production session/gateway configuration,
+retention/access controls, external routing/paging, accounting/security review
+and UAT remain outstanding.
