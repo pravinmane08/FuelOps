@@ -74,6 +74,7 @@ function parseTransaction(raw, config) {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
       value.version !== 1 || value.issuer !== config.issuer ||
       value.clientId !== config.clientId || value.redirectUri !== config.redirectUri ||
+      value.requireIssuerResponseParameter !== config.requireIssuerResponseParameter ||
       !BASE64URL_32.test(value.state) || !BASE64URL_32.test(value.nonce) ||
       !BASE64URL_32.test(value.codeVerifier) ||
       !Number.isSafeInteger(value.createdAtMs) || value.createdAtMs <= 0) {
@@ -124,6 +125,7 @@ export function createOidcPkceBootstrap({
   randomBase64Url,
   sha256Base64Url,
   exchangeAuthorizationCode,
+  requireIssuerResponseParameter = false,
   now = Date.now,
 } = {}) {
   issuer = validateIssuer(issuer);
@@ -132,11 +134,12 @@ export function createOidcPkceBootstrap({
   if (!secureStore || typeof secureStore.getItem !== "function" ||
       typeof secureStore.setItem !== "function" || typeof secureStore.deleteItem !== "function" ||
       typeof randomBase64Url !== "function" || typeof sha256Base64Url !== "function" ||
-      typeof exchangeAuthorizationCode !== "function" || typeof now !== "function") {
+      typeof exchangeAuthorizationCode !== "function" || typeof now !== "function" ||
+      typeof requireIssuerResponseParameter !== "boolean") {
     throw new TypeError("invalid_oidc_pkce_dependencies");
   }
 
-  const config = { issuer, clientId, redirectUri };
+  const config = { issuer, clientId, redirectUri, requireIssuerResponseParameter };
   let busy = false;
   let disposed = false;
   let activeExchangeController = null;
@@ -250,7 +253,8 @@ export function createOidcPkceBootstrap({
         throw failure("oidc_state_mismatch");
       }
       const callbackIssuer = parameters.get("iss");
-      if (callbackIssuer !== undefined && callbackIssuer !== issuer) {
+      if ((requireIssuerResponseParameter && callbackIssuer === undefined) ||
+          (callbackIssuer !== undefined && callbackIssuer !== issuer)) {
         throw failure("oidc_issuer_mismatch");
       }
 
