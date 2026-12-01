@@ -295,3 +295,10 @@ in the repository. This adapter is not a reverse proxy, load balancer, public
 listener, firewall rule or production service deployment. Production use
 still requires dedicated certificate issuance/rotation, firewall policy,
 monitoring-client identity management, security review and service UAT.
+
+This implementation uses Python's standard-library wsgiref server as a
+small, synchronous reference adapter for loopback/private-network contract
+tests. It is not a hardened production HTTP server and must not be exposed
+directly to untrusted networks. Production adoption should use a separately
+reviewed server or proxy that preserves the same private bind, TLS and
+mandatory client-certificate policy, plus firewall restrictions.
