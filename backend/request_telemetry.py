@@ -21,6 +21,10 @@ def route_template(path):
     parts = path.strip("/").split("/")
     if parts == ["v1", "reconciliation", "alerts", "review"]:
         return "reconciliation.alert_review"
+    if parts == ["v1", "reconciliation", "alerts", "dead-letters"]:
+        return "reconciliation.alert_dead_letter"
+    if parts == ["v1", "reconciliation", "alerts", "dead-letters", "requeue"]:
+        return "reconciliation.alert_dead_letter"
     if len(parts) not in (4, 5, 6, 7) or parts[:2] != ["v1", "stations"]:
         return "unmatched"
     if len(parts) == 4 and parts[3] == "movements":
