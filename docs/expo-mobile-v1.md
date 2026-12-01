@@ -63,6 +63,44 @@ for every GET, never caches or persists the returned token, never places it
 in a URL, and never logs it. It sends the token only in the Authorization
 header over HTTPS. Missing or invalid sessions fail as a generic 401.
 
+### Refresh-aware OIDC session adapter
+
+For an SDK that exposes a verified session snapshot and a refresh operation,
+use `mobile/oidc-session-provider.mjs` to adapt it to the dashboard callback:
+
+    import { createOidcAccessTokenProvider } from "./oidc-session-provider.mjs";
+
+    const getAccessToken = createOidcAccessTokenProvider({
+      getSession: ({ signal }) => nativeOidc.getVerifiedSession({ signal }),
+      refreshSession: ({ session, signal }) =>
+        nativeOidc.refreshSession({ session, signal }),
+    });
+    const disposeDashboard = configureMobileDashboard({
+      origin: "https://fuelops.synthetic.invalid",
+      getAccessToken,
+    });
+
+The SDK adapter must return `{ sessionId, accessToken, expiresAtMs }`. The
+session ID is an opaque, non-PII value stable for one signed-in session;
+expiry is an absolute Unix timestamp in milliseconds. The SDK remains
+responsible for validating issuer, audience, signature, nonce, token
+revocation and authorization claims. This adapter does not decode JWTs or
+treat unverified claims as identity.
+
+The adapter refreshes when the access token has 60 seconds or less remaining,
+coalesces concurrent refreshes for the same session, and allows one cancelled
+request to stop waiting without cancelling another request's shared refresh.
+A session-ID change aborts the previous refresh. Refresh or session-store
+outages fail closed with a generic error; an expired token is never used as
+a fallback. No token is written to disk or logged. The returned callback has
+a `dispose()` method; the dashboard runtime invokes it when the runtime is
+replaced or disposed, clearing its in-memory session and aborting refresh.
+Create one provider per native app session and do not reuse it after disposal.
+
+This is a deterministic adapter contract, not an installed OIDC SDK, issuer
+configuration, native authorization-code/PKCE flow or device-keystore
+implementation. The synthetic tests use fake SDK callbacks only.
+
 The runtime stores only the configured client and provider callback in
 memory. Replacing a registration or calling its disposer revokes that client,
 aborts all outstanding reads and notifies subscribed screens. The Expo screen
@@ -128,8 +166,10 @@ PostgreSQL, web, mobile and browser jobs separately.
 
 ## Remaining production work
 
-- Trusted native OIDC/session SDK, issuer configuration, key rotation and
-  short-lived token refresh/outage policy.
+- Trusted native OIDC/session SDK and authorization-code/PKCE bootstrap,
+  issuer/discovery configuration, signing-key rotation, provider-specific
+  revocation and device-keystore policy review. The refresh adapter contract
+  is implemented, but the SDK and issuer are intentionally not configured.
 - Production API origin, secure device/session lifecycle and certificate
   policy review.
 - Native simulator/device builds and on-device verification of the injected
