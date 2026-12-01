@@ -141,7 +141,10 @@ class HttpsJwksSourceTests(unittest.TestCase):
                 )
                 with self.assertRaises(JwksSourceError):
                     source()
-                self.assertEqual(response.read_limit, 1025)
+                if body:
+                    self.assertIsNone(response.read_limit, "declared oversized bodies are rejected before reading")
+                else:
+                    self.assertEqual(response.read_limit, 1025)
                 self.assertTrue(connection.closed)
 
     def test_rejects_invalid_utf8_json_duplicate_keys_and_non_object(self):
