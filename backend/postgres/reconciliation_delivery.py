@@ -71,10 +71,10 @@ class SyntheticReconciliationAlertSink:
 class SyntheticReconciliationAlertConsumer:
     """Run one bounded delivery batch, using durable leases when available.
 
-    A PostgreSQL outbox automatically enables SKIP LOCKED leases, capped
-    backoff and dead-letter state. Lightweight in-memory test doubles retain
-    the original pending/acknowledge contract. No background scheduler or
-    correction-command replay is started by this consumer.
+    A PostgreSQL outbox paired with ReconciliationAlertTransport enables
+    SKIP LOCKED leases, capped backoff and dead-letter state. Other sinks and
+    lightweight in-memory test doubles retain the original pending/acknowledge
+    contract. No background scheduler or correction-command replay is started.
     """
 
     def __init__(self, outbox, sink, retry_queue=None):
