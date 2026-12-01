@@ -9,6 +9,7 @@ from postgres.reconciliation_outbox import entry_key
 from postgres.reconciliation_retry import (
     RETRYABLE_FAILURE_CODES, SyntheticReconciliationAlertRetryQueue,
 )
+from postgres.reconciliation_transport import ReconciliationAlertTransport
 from postgres.transaction_retry import run_command_transaction
 
 DELIVER_SQL = """
@@ -81,7 +82,8 @@ class SyntheticReconciliationAlertConsumer:
                 not callable(getattr(outbox, "acknowledge", None)) or
                 not callable(getattr(sink, "deliver", None))):
             raise ValueError("outbox and sink must provide delivery boundaries")
-        if retry_queue is None and callable(getattr(outbox, "connection_scope", None)):
+        if (retry_queue is None and isinstance(sink, ReconciliationAlertTransport)
+                and callable(getattr(outbox, "connection_scope", None))):
             retry_queue = SyntheticReconciliationAlertRetryQueue(outbox.connection_scope)
         if retry_queue is not None and (
                 not callable(getattr(retry_queue, "claim_due", None)) or
