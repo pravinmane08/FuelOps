@@ -54,7 +54,7 @@ function stringSet(record, key, allowResponseTypeCombinations = false) {
   const result = new Set();
   for (const item of value) {
     const valid = typeof item === "string" && item.length > 0 && item.length <= 128 &&
-      item.trim() === item && !/[\\u0000-\\u001f\\u007f]/.test(item) &&
+      item.trim() === item && !/[\u0000-\u001f\u007f]/.test(item) &&
       (allowResponseTypeCombinations
         ? /^[A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)*$/.test(item)
         : /^[A-Za-z0-9._-]+$/.test(item));
