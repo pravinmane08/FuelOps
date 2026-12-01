@@ -59,8 +59,8 @@ The adapter:
 - uses Python's default certificate-verifying TLS context with hostname
   checking, and a direct HTTPS connection (no proxy or cookie handling);
 - performs one GET and rejects all redirects rather than following `Location`;
-- bounds connection/read time to at most five seconds and response size to
-  at most 256 KiB;
+- sets a per-socket-operation timeout of at most five seconds and bounds
+  the response size to at most 256 KiB;
 - accepts only JSON/JWK-set content types and identity content encoding;
 - rejects inconsistent lengths, invalid UTF-8/JSON, duplicate JSON object
   keys and non-object roots;
