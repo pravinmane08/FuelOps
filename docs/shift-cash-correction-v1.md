@@ -1359,10 +1359,18 @@ failure update leaves the lease to expire and be reclaimed safely.
 
 Dead-letter history is append-only. Requeue is an explicit operation that
 requires an injected trusted authorization callback and one of three fixed
-reason codes. It increments a generation and resets the attempt budget; the
-requeue event is append-only and contains no reviewer identity. The next worker
-run can then claim the replayed item. A production implementation must bind
-the callback to its reviewed reviewer authorization and audit policy.
+reason codes. The callback must validate the supplied reviewer against the
+trusted identity boundary and return exactly a normalized
+`{"tenant": "...", "actor": "..."}` mapping; a boolean allow result is not
+sufficient. The queue validates both identifiers and stores them with the
+reason code, generation and database timestamp in the append-only requeue
+event. Migration `0013_reconciliation_alert_requeue_attribution.sql` adds
+paired reviewer columns and a database insert guard. Existing synthetic
+requeue rows remain explicitly unattributed (both columns NULL); new inserts
+cannot omit either identifier. Raw reviewer objects, tokens, claims and
+request data are never stored. The next worker run can then claim the replayed
+item. A production implementation must bind the callback to its reviewed
+reviewer authorization, identity mapping and audit policy.
 
 This remains an explicitly invoked worker boundary: no background scheduler,
 real provider, external endpoint, production credential, station data or
