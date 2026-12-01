@@ -165,9 +165,9 @@ class ReconciliationAlertTransport:
                 deadline.remaining()
                 continue
             except Exception:
-                # Unknown failures are not assumed transient. Never expose
-                # addresses, response bodies, provider details or credentials.
-                raise ApiError(503, "alert_transport_unavailable") from None
+                # Unknown failures are terminal for the durable retry queue.
+                # Never expose addresses, response bodies or credentials.
+                raise ApiError(503, "alert_transport_failed") from None
             break
 
         if not isinstance(result, str) or result not in _TRANSPORT_RESULTS:
