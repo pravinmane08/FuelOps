@@ -189,6 +189,20 @@ class PostgresReconciliationRetryTests(unittest.TestCase):
         self.assertEqual(letters[0]["failure_code"], "alert_rate_limited")
         self.assertEqual(self.queue.claim_due(deadline=RequestDeadline(10)), [])
 
+    def test_consumer_dead_letters_oversized_provider_retry_after(self):
+        class RateLimited:
+            def deliver(self, _entry, *, deadline):
+                raise ApiError(503, "alert_rate_limited")
+
+        consumer = SyntheticReconciliationAlertConsumer(
+            self.outbox, RateLimited(), self.queue,
+        )
+        with self.assertRaisesRegex(ApiError, "alert_rate_limited"):
+            consumer.run_once(deadline=RequestDeadline(10), limit=1)
+        letters = self.queue.dead_letters(deadline=RequestDeadline(10))
+        self.assertEqual(letters[0]["failure_code"], "alert_rate_limited")
+        self.assertEqual(self.queue.claim_due(deadline=RequestDeadline(10)), [])
+
     def test_expired_final_worker_lease_becomes_dead_letter(self):
         one_attempt = SyntheticReconciliationAlertRetryQueue(
             self.scope, max_attempts=1, lease_seconds=5,
