@@ -220,3 +220,19 @@ test("rejects invalid crypto output and invalid configuration", async () => {
     exchangeAuthorizationCode: async () => ({}),
   }), /invalid_oidc_issuer/);
 });
+
+test("requires the authorization response issuer when pinned discovery metadata advertises it", async () => {
+  const h = harness({ requireIssuerResponseParameter: true });
+  const request = await h.bootstrap.beginAuthorization();
+
+  await assert.rejects(h.bootstrap.completeAuthorization(h.callback(request)),
+    error => error.code === "oidc_issuer_mismatch");
+  assert.equal(h.values.has(transactionKey), true);
+  assert.equal(h.calls.exchange.length, 0);
+
+  const session = await h.bootstrap.completeAuthorization(
+    h.callback(request, { iss: issuer }),
+  );
+  assert.equal(session.sessionId, "synthetic-session-01");
+  assert.equal(h.calls.exchange.length, 1);
+});
