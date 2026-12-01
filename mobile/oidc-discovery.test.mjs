@@ -44,6 +44,15 @@ test("accepts pinned synthetic authorization-code discovery metadata", () => {
   assert.equal(Object.isFrozen(result), true);
 });
 
+test("accepts other advertised response types while selecting code only", () => {
+  const result = validateOidcDiscoveryMetadata({
+    metadata: validMetadata({ response_types_supported: ["code", "code id_token"] }),
+    expectedIssuer: issuer,
+    allowedHosts,
+  });
+  assert.equal(result.responseType, "code");
+});
+
 test("rejects an issuer mismatch rather than trusting metadata issuer", () => {
   assert.throws(() => validateOidcDiscoveryMetadata({
     metadata: validMetadata({ issuer: "https://attacker.synthetic.invalid" }),
