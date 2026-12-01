@@ -2,11 +2,21 @@ import { createMobileDashboardReadClient } from "./dashboard-read-client.mjs";
 
 let activeRegistration = null;
 const listeners = new Set();
+const connectivityListeners = new Set();
 
 function abortError() {
   const error = new Error("mobile_dashboard_session_ended");
   error.name = "AbortError";
   return error;
+}
+
+function normalizeConnectivity(snapshot) {
+  if (snapshot === true) return "online";
+  if (snapshot === false) return "offline";
+  if (!snapshot || typeof snapshot !== "object") return "unknown";
+  if (snapshot.isConnected === false || snapshot.isInternetReachable === false) return "offline";
+  if (snapshot.isConnected === true && snapshot.isInternetReachable === true) return "online";
+  return "unknown";
 }
 
 function notify() {
@@ -15,16 +25,28 @@ function notify() {
   }
 }
 
+function notifyConnectivity() {
+  for (const listener of connectivityListeners) {
+    try { listener(getMobileDashboardConnectivity()); } catch { /* Observers cannot break reads. */ }
+  }
+}
+
 function retire(registration) {
   if (registration.disposed) return;
   registration.disposed = true;
   for (const controller of registration.controllers) controller.abort();
   registration.controllers.clear();
+  if (typeof registration.stopConnectivity === "function") {
+    try { registration.stopConnectivity(); } catch { /* Teardown remains best-effort. */ }
+  }
+  registration.stopConnectivity = null;
+  registration.connectivity = "unknown";
 }
 
 function invoke(registration, method, station, product, options) {
   const externalSignal = method === "readBalance" ? options : options && options.signal;
-  if (registration.disposed || activeRegistration !== registration) {
+  if (registration.disposed || activeRegistration !== registration ||
+      registration.connectivity === "offline") {
     return Promise.reject(abortError());
   }
 
@@ -40,7 +62,9 @@ function invoke(registration, method, station, product, options) {
 
   return Promise.resolve().then(() => {
     if (controller.signal.aborted || registration.disposed ||
-        activeRegistration !== registration) throw abortError();
+        activeRegistration !== registration || registration.connectivity === "offline") {
+      throw abortError();
+    }
     if (method === "readBalance") {
       return registration.client.readBalance(station, product, controller.signal);
     }
@@ -74,27 +98,59 @@ function managedClient(registration) {
 /**
  * Install the native app's trusted auth/session provider.
  *
- * Replacing or disposing a registration revokes its read client and aborts
- * every in-flight request. No access token is retained by this runtime.
+ * Optional subscribeConnectivity receives native reachability snapshots and
+ * must return an unsubscribe function. Offline transitions abort every read;
+ * an online transition permits fresh reads but never replays a command.
  */
 export function configureMobileDashboard(options) {
-  const client = createMobileDashboardReadClient(options);
+  const { subscribeConnectivity, ...clientOptions } = options || {};
+  if (subscribeConnectivity !== undefined && typeof subscribeConnectivity !== "function") {
+    throw new TypeError("invalid_connectivity_provider");
+  }
+  const client = createMobileDashboardReadClient(clientOptions);
   if (activeRegistration) retire(activeRegistration);
 
   const registration = {
     client,
     controllers: new Set(),
     disposed: false,
+    connectivity: "unknown",
+    stopConnectivity: null,
   };
   registration.managedClient = managedClient(registration);
   activeRegistration = registration;
   notify();
+  notifyConnectivity();
+
+  if (subscribeConnectivity) {
+    try {
+      const stop = subscribeConnectivity((snapshot) => {
+        if (registration.disposed || activeRegistration !== registration) return;
+        const next = normalizeConnectivity(snapshot);
+        if (next === registration.connectivity) return;
+        registration.connectivity = next;
+        if (next === "offline") {
+          for (const controller of registration.controllers) controller.abort();
+        }
+        notifyConnectivity();
+      });
+      if (typeof stop !== "function") throw new TypeError("invalid_connectivity_unsubscribe");
+      registration.stopConnectivity = stop;
+    } catch {
+      retire(registration);
+      activeRegistration = null;
+      notify();
+      notifyConnectivity();
+      throw new TypeError("invalid_connectivity_subscription");
+    }
+  }
 
   return function disposeMobileDashboard() {
     if (activeRegistration !== registration) return;
     retire(registration);
     activeRegistration = null;
     notify();
+    notifyConnectivity();
   };
 }
 
@@ -104,8 +160,21 @@ export function getMobileDashboardClient() {
     : null;
 }
 
+export function getMobileDashboardConnectivity() {
+  return activeRegistration && !activeRegistration.disposed
+    ? activeRegistration.connectivity
+    : "unknown";
+}
+
 export function subscribeMobileDashboard(listener) {
   if (typeof listener !== "function") throw new TypeError("invalid_mobile_dashboard_listener");
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+export function subscribeMobileConnectivity(listener) {
+  if (typeof listener !== "function") throw new TypeError("invalid_mobile_connectivity_listener");
+  connectivityListeners.add(listener);
+  try { listener(getMobileDashboardConnectivity()); } catch { /* Observer errors are isolated. */ }
+  return () => connectivityListeners.delete(listener);
 }
