@@ -237,6 +237,7 @@ test("Expo screen exposes opt-in API loading, empty, auth, error and cursor stat
   const app = await readFile(new URL("./App.js", import.meta.url), "utf8");
   assert.match(app, /getMobileDashboardClient/);
   assert.match(app, /subscribeMobileDashboard/);
+  assert.match(app, /setApiData\(emptyApiState\(getMobileDashboardClient\(\) \? "loading" : "unconfigured"\)\)/);
   assert.match(app, /runtimeRevision/);
   assert.match(app, /Loading dashboard data/);
   assert.match(app, /No movements returned/);

@@ -101,6 +101,8 @@ export default function App() {
   }, [selection]);
 
   useEffect(() => subscribeMobileDashboard(() => {
+    setApiData(emptyApiState(getMobileDashboardClient() ? "loading" : "unconfigured"));
+    setApiShiftId(null);
     setRuntimeRevision((current) => current + 1);
   }), []);
 
