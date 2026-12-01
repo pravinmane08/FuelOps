@@ -6,7 +6,10 @@ a production scrape target, identity provider or network boundary.
 import time
 
 from identity_adapter import VerifiedIdentityMiddleware
-from postgres.metrics_exposition import render_prometheus_metrics
+from postgres.metrics_exposition import (
+    render_prometheus_metrics,
+    render_prometheus_pool_metrics,
+)
 from request_telemetry import RequestTelemetry
 from stock_api import ApiError, IDENTIFIER, Principal, json_response
 
@@ -92,8 +95,16 @@ def application(pool, reconciliation_monitor, verifier, issuer, audience, emit,
                     current_pool_snapshot = aggregate["pool_snapshot"]
                     worker_count = aggregate["worker_count"]
                     max_pool_size = 4096
+                # Validate the shared/local pool payload before reading the
+                # process-local reconciliation monitor snapshot.
+                render_prometheus_pool_metrics(
+                    current_pool_snapshot,
+                    worker_count=worker_count,
+                    max_pool_size=max_pool_size,
+                )
+                current_monitor_snapshot = monitor_snapshot()
                 rendered = render_prometheus_metrics(
-                    current_pool_snapshot, monitor_snapshot(),
+                    current_pool_snapshot, current_monitor_snapshot,
                     worker_count=worker_count, max_pool_size=max_pool_size,
                 )
                 body = rendered.encode("utf-8")
