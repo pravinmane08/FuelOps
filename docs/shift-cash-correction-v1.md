@@ -1328,3 +1328,38 @@ retry exhaustion, rate-limit compliance, deadline suppression and invalid
 retry configuration. No network, provider credential, real alert or station
 data is used.
 
+
+
+## Durable synthetic alert retries and dead-letter recovery
+
+Migration \`0012_reconciliation_alert_retry.sql\` adds mutable retry state alongside
+the existing append-only outbox, receipt and delivery facts. Every outbox row
+receives one retry-state row, including a backfill for existing synthetic
+entries. New outbox inserts seed retry state transactionally.
+
+The PostgreSQL consumer now claims due work with \`FOR UPDATE SKIP LOCKED\` and
+a random 30-second lease. Concurrent workers skip leased entries. A claim
+increments a durable attempt count; an expired final lease is moved to the
+dead-letter history on the next explicit worker invocation. A receipt and
+retry-state completion are committed in one transaction.
+
+Classified transient failures (\`alert_transport_unavailable\`,
+\`request_deadline_exceeded\` and \`commit_outcome_unknown\`) use deterministic
+5/10/20/40-second backoff, capped at five total attempts. Unclassified provider
+failures and malformed acknowledgements are dead-lettered immediately; raw
+exception text and provider response bodies are never stored. A failed durable
+failure update leaves the lease to expire and be reclaimed safely.
+
+Dead-letter history is append-only. Requeue is an explicit operation that
+requires an injected trusted authorization callback and one of three fixed
+reason codes. It increments a generation and resets the attempt budget; the
+requeue event is append-only and contains no reviewer identity. The next worker
+run can then claim the replayed item. A production implementation must bind
+the callback to its reviewed reviewer authorization and audit policy.
+
+This remains an explicitly invoked worker boundary: no background scheduler,
+real provider, external endpoint, production credential, station data or
+automatic production alert is configured. Tests use only synthetic audit
+claims and disposable PostgreSQL schemas. Lease expiry and retries provide
+at-least-once attempts; provider idempotency remains required for safe external
+delivery. No exactly-once or human-page guarantee is claimed.
