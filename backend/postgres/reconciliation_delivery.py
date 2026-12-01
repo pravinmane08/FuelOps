@@ -129,7 +129,8 @@ class SyntheticReconciliationAlertConsumer:
                 if self.retry_queue is not None:
                     failure_code = getattr(exc, "code", None)
                     if failure_code not in RETRYABLE_FAILURE_CODES and failure_code not in {
-                            "alert_transport_unconfirmed", "alert_transport_failed"}:
+                            "alert_transport_unconfirmed", "alert_transport_failed",
+                            "alert_rate_limited"}:
                         failure_code = "unclassified_failure"
                     try:
                         self.retry_queue.record_failure(
