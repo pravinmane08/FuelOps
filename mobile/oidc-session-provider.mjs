@@ -64,6 +64,7 @@ export function createOidcAccessTokenProvider({
   refreshSession,
   now = Date.now,
   minimumValidityMs = 60_000,
+  refreshCooldownMs = 5_000,
 } = {}) {
   if (typeof getSession !== "function" || typeof refreshSession !== "function" ||
       typeof now !== "function") {
@@ -73,11 +74,16 @@ export function createOidcAccessTokenProvider({
       minimumValidityMs < 0 || minimumValidityMs > 300_000) {
     throw new TypeError("invalid_oidc_refresh_window");
   }
+  if (!Number.isSafeInteger(refreshCooldownMs) ||
+      refreshCooldownMs < 0 || refreshCooldownMs > 60_000) {
+    throw new TypeError("invalid_oidc_refresh_cooldown");
+  }
 
   let disposed = false;
   let activeSessionId = null;
   let cachedSession = null;
   let inFlight = null;
+  let refreshBlockedUntilMs = 0;
 
   function readClock() {
     const value = now();
@@ -90,6 +96,7 @@ export function createOidcAccessTokenProvider({
     inFlight = null;
     activeSessionId = null;
     cachedSession = null;
+    refreshBlockedUntilMs = 0;
   }
 
   function refreshFor(session) {
@@ -114,12 +121,15 @@ export function createOidcAccessTokenProvider({
         return cachedSession;
       }
       cachedSession = refreshed;
+      refreshBlockedUntilMs = 0;
       return refreshed;
     }).catch((error) => {
       if (disposed || controller.signal.aborted || (error && error.name === "AbortError")) {
         throw abortError();
       }
-      // Do not expose provider errors, token values, issuer details or key material.
+      // Bound retries during an issuer/session outage; never expose provider details.
+      try { refreshBlockedUntilMs = readClock() + refreshCooldownMs; }
+      catch { refreshBlockedUntilMs = Number.MAX_SAFE_INTEGER; }
       throw unavailableError();
     }).finally(() => {
       if (inFlight === entry) inFlight = null;
@@ -156,6 +166,7 @@ export function createOidcAccessTokenProvider({
       if (inFlight) inFlight.controller.abort();
       inFlight = null;
       cachedSession = null;
+      refreshBlockedUntilMs = 0;
       activeSessionId = incoming.sessionId;
     }
     if (!cachedSession || incoming.expiresAtMs > cachedSession.expiresAtMs) {
@@ -163,9 +174,11 @@ export function createOidcAccessTokenProvider({
     }
 
     const current = cachedSession;
-    if (current.expiresAtMs - readClock() > minimumValidityMs) {
+    const currentTime = readClock();
+    if (current.expiresAtMs - currentTime > minimumValidityMs) {
       return current.accessToken;
     }
+    if (currentTime < refreshBlockedUntilMs) throw unavailableError();
 
     const refreshed = await withAbort(refreshFor(current), signal);
     if (disposed || (signal && signal.aborted)) throw abortError();
