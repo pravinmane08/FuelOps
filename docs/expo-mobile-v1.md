@@ -99,9 +99,35 @@ a `dispose()` method; the dashboard runtime invokes it when the runtime is
 replaced or disposed, clearing its in-memory session and aborting refresh.
 Create one provider per native app session and do not reuse it after disposal.
 
-This is a deterministic adapter contract, not an installed OIDC SDK, issuer
-configuration, native authorization-code/PKCE flow or device-keystore
-implementation. The synthetic tests use fake SDK callbacks only.
+This is a deterministic session-adapter contract, not an installed OIDC
+SDK, issuer configuration or device-keystore implementation. The separate
+provider-neutral authorization-code/PKCE transaction contract is described
+below; the synthetic tests use fake SDK callbacks only.
+
+### Provider-neutral authorization-code / PKCE transaction
+
+`mobile/oidc-pkce-bootstrap.mjs` now provides a provider-neutral transaction
+boundary for a native SDK. It creates independent 32-byte state, nonce and
+code-verifier values, derives an S256 challenge through an injected native
+crypto adapter, and stores the verifier transaction through an injected
+secure-store adapter before returning the authorization request. The verifier
+is never included in the request object.
+
+The callback must match the exact configured redirect scheme, host, port and
+path. Duplicate or unknown parameters, state mismatch, and a mismatched
+issuer response parameter fail closed. Transactions expire after five
+minutes and are deleted before code exchange, so a callback cannot be replayed.
+The trusted native exchange adapter receives the verifier and expected nonce,
+must verify the ID-token signature, issuer, client audience and nonce, and
+must attest those checks before this module returns a bounded in-memory
+session. Provider error details, tokens and verifier material are not logged
+or echoed. Disposal clears pending state and aborts an in-flight exchange.
+
+This is a transaction contract only: it does not install an OIDC SDK, launch
+the system browser, perform issuer discovery or token exchange, or implement
+the native Keychain/Keystore and cryptographic adapters. See
+`docs/oidc-pkce-bootstrap-v1.md` for the complete contract and remaining
+production gates.
 
 The runtime stores only the configured client and provider callback in
 memory. Replacing a registration or calling its disposer revokes that client,
@@ -168,10 +194,11 @@ PostgreSQL, web, mobile and browser jobs separately.
 
 ## Remaining production work
 
-- Trusted native OIDC/session SDK and authorization-code/PKCE bootstrap,
-  issuer/discovery configuration, signing-key rotation, provider-specific
-  revocation and device-keystore policy review. The refresh adapter contract
-  is implemented, but the SDK and issuer are intentionally not configured.
+- Trusted native OIDC/session SDK and platform bindings, issuer/discovery
+  configuration, signing-key rotation, provider-specific revocation and
+  device-keystore policy review. The refresh and provider-neutral PKCE
+  transaction contracts are implemented, but the SDK and issuer are
+  intentionally not configured.
 - Production API origin, secure device/session lifecycle and certificate
   policy review.
 - Native simulator/device builds and on-device verification of the injected
