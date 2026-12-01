@@ -83,6 +83,7 @@ class HttpsJwksSourceTests(unittest.TestCase):
         self.assertEqual((method, path), ("GET", "/.well-known/jwks.json"))
         self.assertEqual(headers["Accept-Encoding"], "identity")
         self.assertEqual(headers["Cache-Control"], "no-cache")
+        self.assertEqual(headers["Connection"], "close")
         self.assertNotIn("Authorization", headers)
         self.assertTrue(connection.closed)
 
