@@ -352,3 +352,26 @@ test("connectivity provider must return a teardown function", () => {
   assert.equal(getMobileDashboardClient(), null);
   assert.equal(getMobileDashboardConnectivity(), "unknown");
 });
+
+test("runtime disposes provider-owned OIDC session state on replacement and teardown", () => {
+  let firstDisposed = 0;
+  let secondDisposed = 0;
+  const firstProvider = async () => "synthetic-session-a-token";
+  firstProvider.dispose = () => { firstDisposed++; };
+  const secondProvider = async () => "synthetic-session-b-token";
+  secondProvider.dispose = () => { secondDisposed++; };
+
+  const disposeFirst = configureMobileDashboard(clientOptions(
+    async () => response({ ...scope, balance_litres: "10.000" }),
+    firstProvider,
+  ));
+  const disposeSecond = configureMobileDashboard(clientOptions(
+    async () => response({ ...scope, balance_litres: "10.000" }),
+    secondProvider,
+  ));
+  assert.equal(firstDisposed, 1, "replacing a runtime retires the old auth provider");
+  disposeFirst();
+  assert.equal(firstDisposed, 1, "a stale disposer cannot dispose twice");
+  disposeSecond();
+  assert.equal(secondDisposed, 1, "disposing the active runtime retires its auth provider");
+});
