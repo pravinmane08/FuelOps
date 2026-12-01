@@ -305,6 +305,7 @@ class SyntheticReconciliationAlertRetryQueue:
             raise ValueError("invalid reconciliation retry lease") from None
         if (token != lease_token or type(generation) is not int or generation < 1
                 or type(attempt) is not int or not 1 <= attempt <= self.max_attempts
+                or not isinstance(failure_code, str)
                 or failure_code not in _FAILURE_CODES):
             raise ValueError("invalid reconciliation retry failure")
         retryable = failure_code in RETRYABLE_FAILURE_CODES
@@ -369,11 +370,15 @@ class SyntheticReconciliationAlertRetryQueue:
         """Requeue only after an injected trusted authorization check."""
         key = entry_key(entry)
         if (type(generation) is not int or generation < 1
+                or not isinstance(reason_code, str)
                 or reason_code not in _REQUEUE_REASONS):
             raise ValueError("invalid reconciliation dead-letter requeue")
         if self.authorize_requeue is None:
             raise PermissionError("dead-letter requeue authorization unavailable")
-        authorized = self.authorize_requeue(reviewer, dict(entry), reason_code)
+        try:
+            authorized = self.authorize_requeue(reviewer, dict(entry), reason_code)
+        except Exception:
+            raise PermissionError("dead-letter requeue forbidden") from None
         if authorized is not True:
             raise PermissionError("dead-letter requeue forbidden")
         deadline.remaining()
