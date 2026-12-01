@@ -43,3 +43,60 @@ validation, issuer-specific discovery/configuration, fetch timeouts and
 availability policy, key rotation/outage drills, secret-safe operational
 logging, security review and UAT. Do not connect production credentials or
 real station data. No deployment or merge is part of this reference.
+
+## Bounded HTTPS JWKS source adapter (synthetic contract)
+
+`backend/https_jwks_source.py` provides a fixed-configuration source callable
+for `JwksVerifier`. The issuer URL, JWKS URI and exact DNS hostname allowlist
+are supplied by trusted application configuration at process startup. No
+token header, request parameter, discovery response or redirect can change
+the destination.
+
+The adapter:
+- accepts HTTPS endpoints on port 443 only, with no user-info, query or fragment;
+- requires both the configured issuer host and JWKS host to appear in an
+  exact, non-wildcard allowlist;
+- uses Python's default certificate-verifying TLS context with hostname
+  checking, and a direct HTTPS connection (no proxy or cookie handling);
+- performs one GET and rejects all redirects rather than following `Location`;
+- bounds connection/read time to at most five seconds and response size to
+  at most 256 KiB;
+- accepts only JSON/JWK-set content types and identity content encoding;
+- rejects inconsistent lengths, invalid UTF-8/JSON, duplicate JSON object
+  keys and non-object roots;
+- closes the connection on success and every failure path, while returning
+  only a generic `jwks_source_unavailable` error to callers.
+
+Example composition (reserved synthetic values only):
+
+```python
+from https_jwks_source import HttpsJwksSource
+from jwks_verifier import JwksVerifier
+
+source = HttpsJwksSource(
+    issuer="https://issuer.synthetic.invalid",
+    jwks_uri="https://keys.synthetic.invalid/.well-known/jwks.json",
+    allowed_hosts=(
+        "issuer.synthetic.invalid",
+        "keys.synthetic.invalid",
+    ),
+    timeout_seconds=2.0,
+    max_response_bytes=65536,
+)
+verifier = JwksVerifier(
+    source, "https://issuer.synthetic.invalid", "fuelops-synthetic",
+)
+```
+
+The test suite injects a fake connection and never opens a network connection.
+It covers TLS verification settings, fixed host/path selection, redirect
+rejection, response type/size/encoding, duplicate JSON keys, transport failure
+redaction, connection cleanup and configuration allowlisting.
+
+This adapter does not perform OIDC discovery, choose an issuer, pin a
+certificate, implement DNS/IP egress policy, or configure a real identity
+provider. Production still requires issuer-specific reviewed configuration,
+network egress controls, timeout/availability policy, rotation and outage
+drills, native authorization-code/PKCE integration, security review and UAT.
+Do not point the synthetic example at a real identity provider. No production
+credentials, live station data, merge or deployment are part of this slice.
