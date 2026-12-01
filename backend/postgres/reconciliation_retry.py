@@ -87,8 +87,8 @@ CLAIM_DUE_SQL = """
                 s.lease_expires_at <= transaction_timestamp())
          ORDER BY s.next_attempt_at, s.window_start,
                   s.window_seconds, s.outcome
-         FOR UPDATE OF s SKIP LOCKED
          LIMIT %s
+         FOR UPDATE OF s SKIP LOCKED
     ),
     claimed AS (
         UPDATE fuelops_correction_reconciliation_alert_retry_state AS s
