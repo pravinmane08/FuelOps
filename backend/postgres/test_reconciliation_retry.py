@@ -132,15 +132,55 @@ class PostgresReconciliationRetryTests(unittest.TestCase):
             )
         self.assertEqual(len(self.queue.dead_letters(deadline=deadline)), 1)
 
+        boolean_authorized = SyntheticReconciliationAlertRetryQueue(
+            self.scope, max_attempts=2,
+            authorize_requeue=lambda *_args: True,
+        )
+        with self.assertRaisesRegex(PermissionError, "forbidden"):
+            boolean_authorized.requeue_dead_letter(
+                self.entry, generation=1, reason_code="operator_reviewed",
+                reviewer={"role": "synthetic-reviewer"}, deadline=deadline,
+            )
+
+        invalid_identity = SyntheticReconciliationAlertRetryQueue(
+            self.scope, max_attempts=2,
+            authorize_requeue=lambda *_args: {
+                "tenant": "synthetic-ops", "actor": "bad actor",
+            },
+        )
+        with self.assertRaisesRegex(PermissionError, "forbidden"):
+            invalid_identity.requeue_dead_letter(
+                self.entry, generation=1, reason_code="operator_reviewed",
+                reviewer={"role": "synthetic-reviewer"}, deadline=deadline,
+            )
+
         authorized = SyntheticReconciliationAlertRetryQueue(
             self.scope, max_attempts=2,
-            authorize_requeue=lambda reviewer, _entry, _reason:
-                reviewer == {"role": "synthetic-reviewer"},
+            authorize_requeue=lambda reviewer, _entry, _reason: (
+                {"tenant": "synthetic-ops", "actor": "reviewer-01"}
+                if reviewer == {"role": "synthetic-reviewer"} else None
+            ),
         )
         self.assertTrue(authorized.requeue_dead_letter(
             self.entry, generation=1, reason_code="provider_configuration_fixed",
             reviewer={"role": "synthetic-reviewer"}, deadline=deadline,
         ))
+        audit = self.db.execute(
+            """SELECT reason_code, reviewer_tenant, reviewer_actor
+                 FROM fuelops_correction_reconciliation_alert_requeue"""
+        ).fetchone()
+        self.assertEqual(audit, (
+            "provider_configuration_fixed", "synthetic-ops", "reviewer-01",
+        ))
+        with self.assertRaises(psycopg.Error):
+            self.db.execute(
+                """INSERT INTO fuelops_correction_reconciliation_alert_requeue
+                   (outcome, window_seconds, window_start, generation, reason_code)
+                   VALUES (%s, %s, %s, 99, 'operator_reviewed')""",
+                (self.entry["outcome"], self.entry["window_seconds"],
+                 self.entry["window_start"]),
+            )
+        self.db.rollback()
         self.assertEqual(authorized.dead_letters(deadline=deadline), [])
 
         replay = authorized.claim_due(deadline=deadline, limit=1)
