@@ -1378,3 +1378,53 @@ automatic production alert is configured. Tests use only synthetic audit
 claims and disposable PostgreSQL schemas. Lease expiry and retries provide
 at-least-once attempts; provider idempotency remains required for safe external
 delivery. No exactly-once or human-page guarantee is claimed.
+
+
+## Verified synthetic dead-letter inspection and requeue gateway
+
+`backend/postgres/reconciliation_retry_gateway.py` exposes an opt-in WSGI
+boundary around the durable retry queue:
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| GET | `/v1/reconciliation/alerts/dead-letters?limit=20` | Read at most 100 unresolved dead-letter entries |
+| POST | `/v1/reconciliation/alerts/dead-letters/requeue` | Requeue one canonical entry into the next generation |
+
+Both routes require a cryptographically verified supervisor principal whose
+tenant and actor exactly match the explicitly configured global synthetic
+reviewer. A supervisor role alone is insufficient because the underlying
+dead-letter queue is global rather than station-scoped. The configured
+reviewer is not selected from query parameters, request JSON, identity
+headers or a caller-supplied principal.
+
+The requeue body contains exactly `entry`, `generation` and `reason_code`.
+It cannot include reviewer identity, tenant, station, route or destination.
+The gateway passes the exact `Principal` instance created by verified
+identity middleware to the queue's authorization callback; only that
+callback returns the normalized reviewer tenant/actor pair persisted by
+migration `0013_reconciliation_alert_requeue_attribution.sql`. The
+append-only requeue event stores those two verified identifiers, the fixed
+reason code, next generation and database timestamp. A stale generation
+returns a conflict and is not requeued.
+
+Dead-letter timestamps are serialized as canonical UTC strings. The response
+contains only the canonical synthetic alert fact, generation, attempt count,
+fixed failure code and timestamp; it never returns reviewer identity,
+credentials, provider response data or exception text. Request telemetry
+classifies both paths with one fixed route label and retains no caller path
+segments, headers or body.
+
+Driver-independent tests cover authentication before body parsing or lease
+acquisition, exact global reviewer authorization, spoofed identity rejection,
+bounded pagination, strict payload and reason validation, stale requeue,
+ambiguous commit handling and safe telemetry. The PostgreSQL integration test
+uses a disposable schema to create a synthetic dead letter, requeue it through
+the verified gateway, assert reviewer attribution, and prove the next worker
+generation can claim it.
+
+This is a synthetic gateway composition, not a production identity provider,
+operator console, durable audit viewer, scheduler or provider integration.
+Production still requires a reviewed global-reviewer policy, native OIDC
+configuration, operational session management, access/retention policy,
+security and accounting approval, and UAT. No production identity, network,
+provider, live station data, merge or deployment is used.
