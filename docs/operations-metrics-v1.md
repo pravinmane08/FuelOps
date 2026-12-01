@@ -161,19 +161,19 @@ device/service UAT.
 ## Opt-in service-host lifecycle composition
 
 The missing host ownership boundary now has a reusable synthetic composition
-in \`backend/postgres/operations_metrics_host.py\`:
-\`OperationsMetricsHost\`.
+in `backend/postgres/operations_metrics_host.py`:
+`OperationsMetricsHost`.
 
 The host receives two already-constructed bounded pools:
 
-- \`observed_pool\` is the application pool whose gauges and counters are
+- `observed_pool` is the application pool whose gauges and counters are
   published. It is never used for metrics writes or scrapes.
-- \`metrics_pool\` is a separate bounded pool used for publisher writes,
+- `metrics_pool` is a separate bounded pool used for publisher writes,
   migration preflight, and authenticated aggregate reads.
 
 Construction is inert. It creates the publisher and authenticated WSGI
 application but does not start a thread, open a database connection, or bind a
-network listener. The caller explicitly invokes \`start()\` after the database
+network listener. The caller explicitly invokes `start()` after the database
 is provisioned. Startup obtains one metrics-pool lease, runs the read-only
 checksum/schema migration preflight inside a transaction, and starts the
 publisher only when every repository migration is current. Pending migrations,
@@ -183,7 +183,7 @@ generic startup error.
 The WSGI callable exposes the existing authenticated metrics gateway. Its
 aggregate callback runs only after token verification and exact configured
 global-supervisor authorization. The callback takes one bounded lease from
-\`metrics_pool\`, aggregates fresh worker snapshots using the same configured
+`metrics_pool`, aggregates fresh worker snapshots using the same configured
 freshness window as the publisher, and returns the connection transaction-idle
 to the pool.
 
@@ -195,11 +195,11 @@ The host owns both supplied pools and enforces this shutdown order:
 4. Close the separate metrics pool.
 
 If the publisher is still running or a scrape has not drained before the
-bounded timeout, \`close()\` returns false and leaves both pools open. Call
-\`close()\` again after the in-flight work settles. If retirement failed but
+bounded timeout, `close()` returns false and leaves both pools open. Call
+`close()` again after the in-flight work settles. If retirement failed but
 the publisher stopped, the host can safely close both pools; PostgreSQL's
-freshness expiry is the bounded cleanup fallback, and \`close()\` still returns
-false to report the failed retirement. \`status_snapshot()\` exposes lifecycle
+freshness expiry is the bounded cleanup fallback, and `close()` still returns
+false to report the failed retirement. `status_snapshot()` exposes lifecycle
 counts only and no worker UUID, database detail or exception text.
 
 Example composition (the pools, verifier and telemetry sink remain trusted

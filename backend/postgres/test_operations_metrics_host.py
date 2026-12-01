@@ -186,11 +186,11 @@ class OperationsMetricsHostTests(unittest.TestCase):
         return self.publisher
 
     def test_start_requires_current_migrations_and_can_retry(self):
-        host = self.make_host()
         with self.patch_publisher(), patch(
             "postgres.operations_metrics_host.plan_migrations",
             return_value={"status": "pending"},
         ) as preflight:
+            host = self.make_host()
             with self.assertRaisesRegex(RuntimeError, "operations_metrics_schema_not_current"):
                 host.start()
             self.assertEqual(self.publisher.start_calls, 0)
@@ -207,7 +207,6 @@ class OperationsMetricsHostTests(unittest.TestCase):
         ])
 
     def test_authenticated_gateway_uses_shared_aggregator_only_when_running(self):
-        host = self.make_host()
         aggregate = {
             "pool_snapshot": pool_snapshot(),
             "worker_count": 2,
@@ -219,6 +218,7 @@ class OperationsMetricsHostTests(unittest.TestCase):
             "postgres.operations_metrics_host.aggregate_worker_snapshots",
             return_value=aggregate,
         ) as read:
+            host = self.make_host()
             before_start = invoke(host)
             self.assertEqual(before_start["status"], 503)
             self.assertEqual(self.metrics.leases, 0)
@@ -238,11 +238,11 @@ class OperationsMetricsHostTests(unittest.TestCase):
             self.assertEqual(after_close["status"], 503)
 
     def test_close_keeps_pools_open_while_publisher_is_running(self):
-        host = self.make_host()
         with self.patch_publisher(), patch(
             "postgres.operations_metrics_host.plan_migrations",
             return_value={"status": "current"},
         ):
+            host = self.make_host()
             host.start()
             self.publisher.close_results = [False, True]
             self.assertFalse(host.close(timeout_seconds=0.02))
@@ -253,7 +253,6 @@ class OperationsMetricsHostTests(unittest.TestCase):
             self.assertEqual(self.events[-2:], ["observed.close", "metrics.close"])
 
     def test_close_drains_inflight_scrape_before_closing_pools(self):
-        host = self.make_host()
         entered = threading.Event()
         release = threading.Event()
         aggregate = {"pool_snapshot": pool_snapshot(), "worker_count": 1}
@@ -270,6 +269,7 @@ class OperationsMetricsHostTests(unittest.TestCase):
             "postgres.operations_metrics_host.aggregate_worker_snapshots",
             side_effect=blocked_aggregate,
         ):
+            host = self.make_host()
             host.start()
             worker = threading.Thread(target=host.aggregate_pool_metrics)
             worker.start()
