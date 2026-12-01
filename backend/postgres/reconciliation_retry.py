@@ -351,7 +351,7 @@ class SyntheticReconciliationAlertRetryQueue:
                         raise ValueError("invalid reconciliation dead-letter result")
                     entry = _entry(row[0], row[1], row[2], row[3])
                     if (type(row[4]) is not int or row[4] < 1 or
-                            type(row[5]) is not int or not 1 <= row[5] <= self.max_attempts or
+                            type(row[5]) is not int or not 1 <= row[5] <= 5 or
                             row[6] not in _FAILURE_CODES):
                         raise ValueError("invalid reconciliation dead-letter result")
                     result.append({
