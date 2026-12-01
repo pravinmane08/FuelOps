@@ -268,10 +268,10 @@ test("Expo screen exposes opt-in API loading, empty, auth, error and cursor stat
   assert.match(app, /subscribeMobileDashboard/);
   assert.match(app, /setApiData\(emptyApiState\(getMobileDashboardClient\(\) \? "loading" : "unconfigured"\)\)/);
   assert.match(app, /runtimeRevision/);
-  assert.match(app, /const paginationController = useRef\\(null\\)/);
-  assert.match(app, /paginationController\\.current\\.abort\\(\\)/);
-  assert.match(app, /after: cursor, limit: 25, signal: controller\\.signal/);
-  assert.match(app, /controller\\.signal\\.aborted/);
+  assert.match(app, /const paginationController = useRef\(null\)/);
+  assert.match(app, /paginationController\.current\.abort\(\)/);
+  assert.match(app, /after: cursor, limit: 25, signal: controller\.signal/);
+  assert.match(app, /controller\.signal\.aborted/);
   assert.match(app, /Loading dashboard data/);
   assert.match(app, /No movements returned/);
   assert.match(app, /No shifts returned/);
