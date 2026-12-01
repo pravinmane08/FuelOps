@@ -226,10 +226,72 @@ injected dependencies):
             # active publisher or scrape; retry close after it has settled.
             pass
 
-This module is a WSGI lifecycle composition, not a web server. It does not
-bind a socket, configure TLS, select a public scrape target, create a real
-identity provider, or change production service startup. A separately reviewed
-server must enforce private-network/TLS policy before exposing the callable.
-All tests use fake pools, synthetic identities and synthetic migration plans;
-PostgreSQL aggregation/publisher behavior remains covered by the disposable
-PostgreSQL integration suite.
+OperationsMetricsHost remains a WSGI lifecycle composition; it does not bind a
+socket or configure TLS itself. The separately managed PrivateMetricsTLSServer
+described below can provide a private mutual-TLS transport without changing
+production service startup. It does not create an identity provider or select a
+public scrape target. All tests use fake pools, synthetic identities and
+synthetic migration plans; PostgreSQL aggregation/publisher behavior remains
+covered by the disposable PostgreSQL integration suite.
+
+
+## Private IPv4 mutual-TLS WSGI transport (opt-in)
+
+backend/postgres/private_metrics_server.py provides PrivateMetricsTLSServer
+for the authenticated metrics WSGI callable. It is an optional transport
+adapter; it does not alter application startup or start when imported or
+constructed.
+
+- start() is the only operation that creates a listening socket. The bind
+  host must be an IPv4 loopback address or an RFC1918 address (10/8,
+  172.16/12, or 192.168/16). Hostnames, public, unspecified, multicast,
+  link-local, documentation and IPv6 addresses are rejected before binding.
+- TLS 1.2 is the minimum; compression and renegotiation are disabled where
+  supported. The server requires a client certificate issued by the configured
+  client CA. Use a dedicated metrics-client CA, not a general-purpose CA.
+- The existing WSGI bearer-token verification and exact global-supervisor
+  authorization remain mandatory after the TLS handshake. mTLS is an
+  additional transport control, not a replacement for application identity.
+- The default bind is 127.0.0.1:9443. Port 0 is accepted only on loopback
+  for ephemeral tests; production configuration must use a reviewed, fixed
+  private port. Socket/handshake timeout is bounded to 0.1-10 seconds.
+- One request is handled at a time with an eight-connection listen backlog.
+  The HTTP Server header is fixed, request paths are not access-logged, and
+  standard WSGI exception output is suppressed to avoid leaking request or
+  provider details. Use the authenticated endpoint's own safe telemetry for
+  operational visibility.
+- close(timeout_seconds=...) stops accepting new requests and waits for an
+  in-flight request. If it returns false, keep the metrics host and both pools
+  alive, then retry shutdown. Close the TLS server before calling
+  OperationsMetricsHost.close() so no new scrape can race pool shutdown.
+
+Example (all file paths and identities below are deployment-owned inputs, not
+repository defaults):
+
+    host = OperationsMetricsHost(...)
+    host.start()
+    server = PrivateMetricsTLSServer(
+        host,
+        certificate_file="/run/secrets/metrics-server.crt",
+        private_key_file="/run/secrets/metrics-server.key",
+        client_ca_file="/run/secrets/metrics-client-ca.crt",
+        host="127.0.0.1",
+        port=9443,
+    )
+    server.start()
+    try:
+        wait_for_process_shutdown()
+    finally:
+        if server.close(timeout_seconds=5):
+            host.close(timeout_seconds=5)
+        # If close returns false, retain the host/pools and retry after the
+        # current request finishes; do not force-close an active scrape.
+
+The CI tests generate a short-lived synthetic CA, server certificate and
+client certificate, bind only to loopback, prove a trusted client succeeds and
+an uncredentialed client is rejected, and exercise bounded shutdown. No real
+certificate, key, endpoint, network target or monitoring provider is stored
+in the repository. This adapter is not a reverse proxy, load balancer, public
+listener, firewall rule or production service deployment. Production use
+still requires dedicated certificate issuance/rotation, firewall policy,
+monitoring-client identity management, security review and service UAT.
