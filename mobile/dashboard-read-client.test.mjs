@@ -215,6 +215,35 @@ test("disposing a native session aborts in-flight reads and revokes stale client
   assert.equal(fetchCalls, 1);
 });
 
+test("caller cancellation aborts an in-flight cursor page request", async () => {
+  let requestSignal;
+  let fetchCalls = 0;
+  const dispose = configureMobileDashboard(clientOptions((_url, options) => {
+    fetchCalls++;
+    requestSignal = options.signal;
+    return new Promise((_resolve, reject) => {
+      const abort = () => {
+        const error = new Error("aborted");
+        error.name = "AbortError";
+        reject(error);
+      };
+      if (options.signal.aborted) abort();
+      else options.signal.addEventListener("abort", abort, { once: true });
+    });
+  }));
+  const client = getMobileDashboardClient();
+  const controller = new AbortController();
+  const pending = client.readMovements("station-1", "diesel", {
+    after: 25, limit: 25, signal: controller.signal,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fetchCalls, 1);
+  controller.abort();
+  assert.equal(requestSignal.aborted, true);
+  await assert.rejects(pending, (error) => error.name === "AbortError");
+  dispose();
+});
+
 test("replacing a native session revokes the old client and notifies subscribers", () => {
   const observed = [];
   const unsubscribe = subscribeMobileDashboard(() => observed.push(getMobileDashboardClient()));
@@ -239,6 +268,10 @@ test("Expo screen exposes opt-in API loading, empty, auth, error and cursor stat
   assert.match(app, /subscribeMobileDashboard/);
   assert.match(app, /setApiData\(emptyApiState\(getMobileDashboardClient\(\) \? "loading" : "unconfigured"\)\)/);
   assert.match(app, /runtimeRevision/);
+  assert.match(app, /const paginationController = useRef\\(null\\)/);
+  assert.match(app, /paginationController\\.current\\.abort\\(\\)/);
+  assert.match(app, /after: cursor, limit: 25, signal: controller\\.signal/);
+  assert.match(app, /controller\\.signal\\.aborted/);
   assert.match(app, /Loading dashboard data/);
   assert.match(app, /No movements returned/);
   assert.match(app, /No shifts returned/);

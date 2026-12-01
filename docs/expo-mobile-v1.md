@@ -31,7 +31,10 @@ The initial balance, movement and shift reads run together. Movement and shift
 pages use the server-returned keyset cursor with a maximum page size of 100
 (the screen requests 25). The native screen includes loading, empty, 401,
 403, unavailable, retry and per-list load-more states. A failed later page
-keeps already loaded facts visible. The shared validators enforce tenant
+keeps already loaded facts visible. Cursor-page requests are explicitly aborted
+when the app switches dashboard mode, changes station/product scope, or the
+authenticated session is replaced/disposed. Aborted or late page responses
+cannot append facts from the previous scope to the current screen. The shared validators enforce tenant
 consistency, station/product scope, ordered fact IDs, shift lifecycle shape
 and cursor progression. The client exposes no write methods and requires
 HTTPS.

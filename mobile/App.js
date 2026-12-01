@@ -96,6 +96,7 @@ export default function App() {
   const [reloadKey, setReloadKey] = useState(0);
   const [runtimeRevision, setRuntimeRevision] = useState(0);
   const requestGeneration = useRef(0);
+  const paginationController = useRef(null);
   const view = useMemo(() => {
     try { return viewFor(fixture, selection); } catch { return null; }
   }, [selection]);
@@ -118,6 +119,10 @@ export default function App() {
     if (!client) {
       return () => {
         controller.abort();
+        if (paginationController.current) {
+          paginationController.current.abort();
+          paginationController.current = null;
+        }
         if (requestGeneration.current === generation) requestGeneration.current++;
       };
     }
@@ -147,22 +152,29 @@ export default function App() {
 
     return () => {
       controller.abort();
+      if (paginationController.current) {
+        paginationController.current.abort();
+        paginationController.current = null;
+      }
       if (requestGeneration.current === generation) requestGeneration.current++;
     };
   }, [mode, selection && selection.station, selection && selection.product, reloadKey, runtimeRevision]);
 
   async function loadMore(kind) {
     const client = getMobileDashboardClient();
-    if (!client || apiData.status !== "ready" || apiData.loadingMore) return;
+    if (!client || apiData.status !== "ready" || apiData.loadingMore || paginationController.current) return;
     const cursor = kind === "movements" ? apiData.movementCursor : apiData.shiftCursor;
     if (cursor === null) return;
     const generation = requestGeneration.current;
+    const controller = new AbortController();
+    paginationController.current = controller;
     setApiData((current) => ({ ...current, loadingMore: kind, pageError: null }));
     try {
+      const options = { after: cursor, limit: 25, signal: controller.signal };
       const page = kind === "movements"
-        ? await client.readMovements(selection.station, selection.product, { after: cursor, limit: 25 })
-        : await client.readShifts(selection.station, selection.product, { after: cursor, limit: 25 });
-      if (requestGeneration.current !== generation) return;
+        ? await client.readMovements(selection.station, selection.product, options)
+        : await client.readShifts(selection.station, selection.product, options);
+      if (requestGeneration.current !== generation || controller.signal.aborted) return;
       setApiData((current) => ({
         ...current,
         movements: kind === "movements" ? current.movements.concat(page.items) : current.movements,
@@ -173,7 +185,8 @@ export default function App() {
         pageError: null,
       }));
     } catch (error) {
-      if (requestGeneration.current !== generation || error.name === "AbortError") return;
+      if (requestGeneration.current !== generation || controller.signal.aborted ||
+          error.name === "AbortError") return;
       setApiData((current) => ({
         ...current,
         loadingMore: null,
@@ -181,6 +194,8 @@ export default function App() {
           ? "Could not load the next movement page. Previously loaded facts remain visible."
           : "Could not load the next shift page. Previously loaded facts remain visible.",
       }));
+    } finally {
+      if (paginationController.current === controller) paginationController.current = null;
     }
   }
 
