@@ -85,11 +85,11 @@ def _number(value):
     return format(value, ".15g")
 
 
-def _validate_pool(snapshot):
+def _validate_pool(snapshot, *, max_size_limit=32):
     snapshot = _mapping(snapshot, _POOL_KEYS, "invalid_pool_metrics_snapshot")
     maximum = _integer(
         snapshot["max_size"], "invalid_pool_metrics_snapshot",
-        minimum=1, maximum=32,
+        minimum=1, maximum=max_size_limit,
     )
     gauges = {
         key: _integer(snapshot[key], "invalid_pool_metrics_snapshot")
@@ -138,20 +138,21 @@ def _validate_monitor(snapshot):
     return threshold, window_seconds, snapshot["window_active"], counts
 
 
-def render_prometheus_metrics(pool_snapshot, reconciliation_snapshot):
-    """Render two trusted fixed-schema snapshots as Prometheus text format.
+def render_prometheus_pool_metrics(
+    pool_snapshot, *, worker_count=None, max_pool_size=32,
+):
+    """Render a fixed-schema PostgreSQL pool snapshot.
 
-    No caller-controlled metric names or labels are accepted. The only label
-    values are the fixed reconciliation outcome enumeration. Inputs must be
-    snapshots returned by SyntheticConnectionPool.metrics_snapshot() and
-    ReconciliationMonitor.metrics_snapshot(), or exact synthetic equivalents.
+    worker_count is supplied only by the bounded cross-worker aggregator.
+    The default remains one process-local pool and preserves the original
+    exposition contract.
     """
-    maximum, gauges, closed, counters = _validate_pool(pool_snapshot)
-    threshold, window_seconds, active, counts = _validate_monitor(
-        reconciliation_snapshot,
+    if (type(max_pool_size) is not int or not 1 <= max_pool_size <= 4096):
+        raise ValueError("invalid_pool_metrics_limit")
+    maximum, gauges, closed, counters = _validate_pool(
+        pool_snapshot, max_size_limit=max_pool_size,
     )
     lines = []
-
     _sample(lines, "fuelops_postgres_pool_max_size", "gauge",
             "Configured maximum number of PostgreSQL connections.", maximum)
     for key, name, help_text in _POOL_GAUGES[1:]:
@@ -160,6 +161,26 @@ def render_prometheus_metrics(pool_snapshot, reconciliation_snapshot):
 
     for key, name, help_text in _POOL_COUNTERS:
         _sample(lines, name, "counter", help_text, counters[key])
+
+    if worker_count is not None:
+        worker_count = _integer(
+            worker_count, "invalid_pool_metrics_worker_count",
+            minimum=1, maximum=128,
+        )
+        _sample(
+            lines, "fuelops_postgres_pool_workers", "gauge",
+            "Live worker instances contributing PostgreSQL pool metrics.",
+            worker_count,
+        )
+    return "\n".join(lines) + "\n"
+
+
+def render_prometheus_metrics(pool_snapshot, reconciliation_snapshot):
+    """Render trusted fixed-schema pool and process-local monitor snapshots."""
+    lines = render_prometheus_pool_metrics(pool_snapshot).rstrip("\n").splitlines()
+    threshold, window_seconds, active, counts = _validate_monitor(
+        reconciliation_snapshot,
+    )
 
     _sample(lines, "fuelops_reconciliation_alert_threshold", "gauge",
             "Configured adverse reconciliation outcomes required to alert.", threshold)

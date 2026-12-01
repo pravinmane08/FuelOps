@@ -27,7 +27,7 @@ names or labels.
 
 ## Authenticated endpoint
 
-The new WSGI composition exposes exactly:
+The WSGI composition exposes exactly:
 
 | Method | Path | Access |
 | --- | --- | --- |
@@ -35,39 +35,48 @@ The new WSGI composition exposes exactly:
 
 Build it with the process-local pool and reconciliation monitor, the trusted
 token verifier, issuer and audience, a telemetry sink, and explicit
-reader_tenant / reader_actor configuration. The application composes
-VerifiedIdentityMiddleware before dispatch and RequestTelemetry outside it.
-The verifier must cryptographically validate the token; this module does not
-decode or trust caller-provided identity headers.
+reader_tenant / reader_actor configuration. Authentication runs before
+either metrics snapshot is read. Only the exact configured global supervisor
+can read the process-wide metrics surface.
 
-Authentication runs before either metrics snapshot is read. A valid token is
-still denied unless its verified principal is a supervisor whose tenant and
-actor exactly match the out-of-band configured metrics reader. Metrics are
-process-wide, so station scope or a supervisor role alone is insufficient.
-Caller-supplied principal objects and identity headers are discarded by the
-verified identity boundary.
+Only GET is accepted. Query parameters are rejected. The response has a fixed
+Prometheus content type, no-store caching and nosniff protection, with a
+16 KiB maximum body. Metric names and labels are fixed; no tenant, actor,
+station, shift, request, DSN, token or exception data is included.
 
-Only GET is accepted. Query parameters are rejected. The response has a
-fixed Prometheus content type, no-store caching and nosniff protection, with
-a 16 KiB maximum body. Metric names and labels are fixed by the formatter;
-no tenant, actor, station, shift, request, DSN, token or exception data is
-included. Snapshot and formatting failures return a generic 503 response.
+## Cross-worker PostgreSQL pool aggregation
 
-Example composition:
+Migration 0014 adds one latest-value JSONB snapshot row per worker process.
+The table is operational telemetry, not an append-only business or security
+audit. Each process must be configured with a fresh random UUID for its
+lifetime; do not derive it from a hostname, tenant, actor, station or request.
 
-    app = application(
-        pool, reconciliation_monitor, verifier, issuer, audience,
-        emit=telemetry_sink,
-        reader_tenant="synthetic-ops",
-        reader_actor="metrics-reviewer",
-    )
+- publish_worker_snapshot(connection, worker_uuid, pool.metrics_snapshot())
+  validates the exact process-local schema, prunes expired rows using the
+  PostgreSQL clock, and atomically replaces that worker's latest snapshot.
+- aggregate_worker_snapshots(connection) reads only rows fresh within the
+  default 90-second window, rejects more than 128 active workers, validates
+  every JSONB payload again, and sums pool gauges and monotonic counters.
+- retire_worker_snapshot(connection, worker_uuid) removes the row on graceful
+  shutdown. Abruptly terminated workers age out after the freshness window.
+- render_prometheus_pool_metrics(aggregate, worker_count=..., max_pool_size=4096)
+  emits fixed pool metric names plus the live worker count. Worker UUIDs are
+  never exposed as metric labels or values.
 
-The route is a reference WSGI app only. It opens no socket, configures no
-scrape target, adds no background worker and does not enable a production
-identity provider. Any future host must supply TLS, private network binding,
-scrape authentication, deployment controls and approved cross-worker
-aggregation before use. Process-local values must not be presented as
-cluster-wide totals.
+A worker should publish at a bounded cadence comfortably shorter than the
+freshness window and retire its row during graceful shutdown. After an abrupt
+process death, its last snapshot can remain in the aggregate until it becomes
+stale; this creates a bounded overlap window after a rapid restart. The
+aggregator fails closed when no worker snapshots are fresh or when the worker
+limit is exceeded.
+
+Only PostgreSQL pool gauges and counters are aggregated. Reconciliation
+monitor observations remain process-local: their tumbling windows do not
+share a durable common boundary and must not be naively summed. The existing
+/v1/operations/metrics WSGI composition is not automatically switched to this
+aggregator; a host must explicitly compose the shared pool snapshot and keep
+the monitor's local scope clear. No scheduler, network listener, scrape target,
+TLS configuration or production identity integration is added.
 
 ## Verification
 
@@ -75,15 +84,14 @@ Run from the repository root:
 
     python -m unittest discover -s backend -p 'test_*.py' -v
 
-Synthetic tests verify successful exposition, exact-reader authorization,
-authentication before snapshot access, method/path/query rejection, bounded
-response headers and size, fixed telemetry classification, generic failure
-handling and omission of identity/provider details. Tests use only synthetic
-claims, in-memory snapshot providers and reserved .synthetic.invalid issuer
-names. No network, production credentials, live station data, merge or
-deployment is part of this reference slice.
+The PostgreSQL integration tests use isolated disposable schemas and synthetic
+UUIDs/snapshots. They cover aggregation across workers, replacement rather
+than double-counting, stale-row expiry, graceful retirement, worker-count
+bounds, strict schema validation and omission of worker identities. No
+production credentials, live station data, merge or deployment are part of
+this reference slice.
 
-Production adoption still requires reviewed identity configuration, TLS and
-private scrape topology, cross-worker aggregation, alert thresholds/routing,
-retention, access controls, privacy/security review, operational runbooks and
-device/service UAT.
+Production adoption still requires a reviewed publisher cadence, host
+composition, TLS/private scrape topology, reconciliation aggregation design,
+alert thresholds/routing, retention, access controls, privacy/security review,
+operational runbooks and device/service UAT.
