@@ -94,6 +94,29 @@ class ReconciliationMonitorTests(unittest.TestCase):
             ReconciliationMonitor(self.events.append, clock=None)
 
 
+    def test_metrics_snapshot_is_fixed_schema_and_returns_a_defensive_copy(self):
+        before = self.monitor.metrics_snapshot()
+        self.assertEqual(set(before), {
+            "threshold", "window_seconds", "window_active", "counts",
+        })
+        self.assertEqual(before["threshold"], 2)
+        self.assertEqual(before["window_seconds"], 10)
+        self.assertFalse(before["window_active"])
+        self.assertEqual(set(before["counts"]), {
+            "conflict", "non_fresh", "not_observed", "unavailable",
+        })
+        self.assertEqual(set(before["counts"].values()), {0})
+
+        self.monitor("conflict")
+        snapshot = self.monitor.metrics_snapshot()
+        self.assertTrue(snapshot["window_active"])
+        self.assertEqual(snapshot["counts"]["conflict"], 1)
+        snapshot["counts"]["conflict"] = 999
+        self.assertEqual(self.monitor.metrics_snapshot()["counts"]["conflict"], 1)
+        self.assertNotIn("tenant", snapshot)
+        self.assertNotIn("station", snapshot)
+
+
 class GatewayMonitorTests(GatewayRequests, unittest.TestCase):
     def test_opt_in_alerts_are_bounded_and_do_not_change_responses(self):
         events = []

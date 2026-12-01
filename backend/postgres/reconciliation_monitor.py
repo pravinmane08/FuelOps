@@ -74,3 +74,21 @@ class ReconciliationMonitor:
                 self.emit(alert)
             except Exception:
                 pass
+
+
+    def metrics_snapshot(self):
+        """Return a fresh, fixed-schema snapshot of the active synthetic window.
+
+        Counts are process-local gauges that reset with the tumbling window.
+        The snapshot never includes request, identity, station or exception data.
+        """
+        with self._lock:
+            return {
+                "threshold": self.threshold,
+                "window_seconds": self.window_seconds,
+                "window_active": self._started is not None,
+                "counts": {
+                    outcome: self._counts[outcome]
+                    for outcome in sorted(_ALERTABLE)
+                },
+            }
