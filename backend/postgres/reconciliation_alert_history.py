@@ -148,9 +148,10 @@ class SyntheticReconciliationAlertHistory:
                 raise ValueError("invalid reconciliation dead-letter history row")
         else:
             if (attempt_count is not None or failure_code is not None
-                    or reason_code not in _REQUEUE_REASONS
-                    or (reviewer_tenant is None) != (reviewer_actor is None)):
+                    or reason_code not in _REQUEUE_REASONS):
                 raise ValueError("invalid reconciliation requeue history row")
+            if (reviewer_tenant is None) != (reviewer_actor is None):
+                raise ValueError("invalid reconciliation requeue reviewer")
             if reviewer_tenant is not None:
                 if (not isinstance(reviewer_tenant, str)
                         or not _REVIEWER_ID.fullmatch(reviewer_tenant)
