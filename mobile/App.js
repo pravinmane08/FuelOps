@@ -12,12 +12,16 @@ import { fixture } from "../web/synthetic-data.mjs";
 import { formatLitres, formatRupees } from "../web/model.mjs";
 import { initialSelection, selectProduct, selectShift, selectStation, viewFor } from "./selection.mjs";
 import { DashboardReadError } from "./dashboard-read-client.mjs";
+import { nativeOidcPlatform } from "./native-oidc-platform.mjs";
 import {
   getMobileDashboardClient,
   getMobileDashboardConnectivity,
   subscribeMobileDashboard,
   subscribeMobileConnectivity,
 } from "./dashboard-runtime.mjs";
+
+// Bundle native PKCE platform adapters without configuring or starting authentication.
+void nativeOidcPlatform;
 
 function Choices({ title, items, selected, onSelect }) {
   return (

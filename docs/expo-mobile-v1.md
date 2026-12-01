@@ -168,6 +168,13 @@ it never replays a command or resumes a cursor write. The native provider owns
 its own listener lifecycle and is removed when the dashboard runtime is
 replaced or disposed.
 
+
+### Native PKCE platform bindings
+
+The app now bundles `mobile/native-oidc-platform.mjs` using SDK 52-compatible Expo modules: SecureStore for the single short-lived PKCE transaction (iOS Keychain / Android Keystore-backed storage), Crypto for random bytes and SHA-256, and WebBrowser for the system authentication session with an exact redirect. Discovery metadata is revalidated against the configured issuer and exact DNS-host allowlist before the browser opens. The verifier is never put in the authorization URL and the adapter does not persist access or refresh tokens.
+
+This is a native platform binding, not a configured identity provider or complete OIDC SDK. `App.js` bundles the adapter but does not invoke it; no issuer, client, redirect scheme or token-exchange provider is configured. Provider-specific token exchange/ID-token verification, refresh-token rotation, logout/revocation, DNS/IP egress controls and device UAT remain outstanding.
+
 ## Run locally
 
 Use Node 20+ and an Expo-compatible local simulator/device. From the repository
@@ -204,11 +211,8 @@ PostgreSQL, web, mobile and browser jobs separately.
 
 ## Remaining production work
 
-- Trusted native OIDC/session SDK and platform bindings, issuer/discovery
-  configuration, signing-key rotation, provider-specific revocation and
-  device-keystore policy review. The refresh and provider-neutral PKCE
-  transaction contracts are implemented, but the SDK and issuer are
-  intentionally not configured.
+- Reviewed native OIDC SDK/token exchange and ID-token verification; issuer, client, API audience, redirect registration, signing-key rotation and DNS/IP egress policy remain unconfigured.
+- Provider-specific refresh-token rotation, logout/revocation, device-keystore lifecycle review and Android/iOS simulator and physical-device UAT.
 - Production API origin, secure device/session lifecycle and certificate
   policy review.
 - Native simulator/device builds and on-device verification of the injected

@@ -128,6 +128,45 @@ exchange adapter must not set `nonceVerified` until the OIDC SDK has
 cryptographically verified the ID token and compared its nonce to the
 expected value supplied by this module.
 
+
+## Expo native platform bindings
+
+`mobile/native-oidc-platform.mjs` binds the SDK 52-compatible native modules:
+
+- `expo-secure-store ~14.0.1` stores only the PKCE transaction key. iOS uses a dedicated Keychain service with `WHEN_UNLOCKED_THIS_DEVICE_ONLY`; Android uses Expo SecureStore's Keystore-backed encrypted storage. Other keys, oversized values and non-ASCII transaction payloads are rejected. Access and refresh tokens are not stored by this adapter.
+- `expo-crypto ~14.0.2` supplies 32 cryptographically random bytes and SHA-256 digest output. The adapter converts both to unpadded base64url without Node crypto or `Math.random`.
+- `expo-web-browser ~14.0.2` opens the validated authorization URL with `openAuthSessionAsync` and the exact redirect URI (iOS `ASWebAuthenticationSession`; Android Custom Tabs). Cancellation and browser failures become fixed generic errors.
+
+Before opening the browser, the adapter re-validates discovery metadata through `validateOidcDiscoveryMetadata`, including the statically supplied exact DNS hostname allowlist and HTTPS endpoint policy. It constructs only the required authorization-code parameters; the PKCE verifier, client secret and tokens are never placed in the URL.
+
+Example composition (placeholder values only):
+
+```js
+import { createOidcPkceBootstrap } from "./oidc-pkce-bootstrap.mjs";
+import { nativeOidcPlatform } from "./native-oidc-platform.mjs";
+
+const bootstrap = createOidcPkceBootstrap({
+  issuer: configuredIssuer,
+  clientId: configuredPublicClientId,
+  redirectUri: registeredRedirectUri,
+  requireIssuerResponseParameter: true,
+  secureStore: nativeOidcPlatform.secureStore,
+  randomBase64Url: nativeOidcPlatform.randomBase64Url,
+  sha256Base64Url: nativeOidcPlatform.sha256Base64Url,
+  exchangeAuthorizationCode: reviewedOidcSdk.exchangeAuthorizationCode,
+});
+const request = await bootstrap.beginAuthorization();
+const callbackUrl = await nativeOidcPlatform.openAuthorizationSession({
+  metadata: discoveryDocument,
+  expectedIssuer: configuredIssuer,
+  allowedHosts: configuredDiscoveryHosts,
+  request,
+});
+const session = await bootstrap.completeAuthorization(callbackUrl);
+```
+
+The app bundles these adapters but does not invoke them: no issuer, client ID, redirect scheme or token-exchange provider is configured. The adapter does not fetch discovery metadata, pin DNS/IP egress, validate ID-token signatures or implement provider logout/revocation. Those remain explicit security gates.
+
 ## Verification and remaining work
 
 `mobile/oidc-pkce-bootstrap.test.mjs` uses deterministic synthetic state,
@@ -140,10 +179,8 @@ network, credential or station data is used.
 
 Still required before any production use:
 
-- Install and configure a reviewed native OIDC SDK and its system-browser
-  authentication session.
-- Bind the secure-store and cryptographic adapters to native Keychain /
-  Keystore and platform crypto APIs.
+- Select and configure a reviewed native OIDC SDK/token-exchange adapter that cryptographically verifies ID-token signature, issuer, audience and nonce.
+- Configure the issuer, public client, API audience and registered redirect URI under security review; enforce DNS/IP egress restrictions.
 - Configure issuer discovery, registered redirect URIs, client ID and API
   audience under security review.
 - Implement provider-specific logout, revocation and refresh-token rotation.
