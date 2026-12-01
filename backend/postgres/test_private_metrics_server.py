@@ -97,7 +97,8 @@ class PrivateMetricsTLSServerTests(unittest.TestCase):
         self.assertIsNone(server.bound_port)
         self.assertTrue(server.close())
         for kwargs in (
-            {"host": "8.8.8.8"}, {"port": -1}, {"port": True},
+            {"host": "8.8.8.8"}, {"host": "10.1.2.3", "port": 0},
+            {"port": -1}, {"port": True},
             {"socket_timeout_seconds": 0}, {"socket_timeout_seconds": 11},
         ):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
