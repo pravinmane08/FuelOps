@@ -1238,3 +1238,12 @@ retention/deletion and access-control review, accounting and security review,
 browser/device UAT and deployment remain outstanding.
 Only synthetic claims, IDs and disposable schemas are used; no production
 connection, live data, merge or deployment is part of this slice.
+
+
+## Synthetic connection-pool capacity snapshot
+
+The PostgreSQL reference pool exposes SyntheticConnectionPool.metrics_snapshot() as a process-local, read-only diagnostic. It reports only current capacity gauges (total, idle, leased, creating, waiting, closed) and monotonic counters for successful acquisitions, newly created/reused connections, waits, capacity timeouts, factory failures, discarded connections and idle connections closed during shutdown.
+
+The snapshot contains no connection objects, DSNs, request identifiers, tenant/actor values, exception text or credentials. Each call returns a fresh mapping; callers may serialize it in local synthetic tests without mutating pool state. It is intentionally not an HTTP route, telemetry sink, durable metric, alert, external delivery mechanism or production monitoring integration. A production service must separately choose an authenticated metrics endpoint/exporter, aggregation interval, cardinality policy, alert thresholds and retention/access controls after security review.
+
+Driver-independent tests verify creation/reuse/release/shutdown gauges, capacity wait/timeout counters, unhealthy connection discard and snapshot copy isolation. Only in-memory fake connections are used.
