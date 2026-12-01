@@ -244,7 +244,8 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual((unknown["status"], unknown["body"]), (
             503, {"error": "commit_outcome_unknown"},
         ))
-        self.assertEqual(len(self.leases), 2)
+        # make_app resets the tracked leases for the second request.
+        self.assertEqual(len(self.leases), 1)
 
     def test_configuration_requires_exact_identifiers(self):
         @contextmanager
