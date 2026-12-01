@@ -56,6 +56,10 @@ test("Expo viewer is scoped, accessible and offline by contract", async () => {
   assert.match(app, /Not closed/);
   assert.match(app, /Fixture validation failed/);
   assert.match(app, /Authenticated API preview/);
+  assert.match(app, /getMobileDashboardConnectivity/);
+  assert.match(app, /subscribeMobileConnectivity/);
+  assert.match(app, /connectivity === "offline"/);
+  assert.match(app, /Device is offline/);
   assert.match(app, /Loading dashboard data/);
   assert.match(app, /Load more movements/);
   assert.match(app, /Load more shifts/);
