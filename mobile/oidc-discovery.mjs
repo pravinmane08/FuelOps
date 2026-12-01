@@ -48,12 +48,17 @@ function validateHttpsEndpoint(value, allowedHosts) {
   return value;
 }
 
-function stringSet(record, key) {
+function stringSet(record, key, allowResponseTypeCombinations = false) {
   const value = ownValue(record, key);
   if (!Array.isArray(value) || value.length < 1 || value.length > MAX_CAPABILITY_VALUES) fail();
   const result = new Set();
   for (const item of value) {
-    if (!safeText(item, 128) || result.has(item)) fail();
+    const valid = typeof item === "string" && item.length > 0 && item.length <= 128 &&
+      item.trim() === item && !/[\\u0000-\\u001f\\u007f]/.test(item) &&
+      (allowResponseTypeCombinations
+        ? /^[A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)*$/.test(item)
+        : /^[A-Za-z0-9._-]+$/.test(item));
+    if (!valid || result.has(item)) fail();
     result.add(item);
   }
   return result;
@@ -84,7 +89,7 @@ export function validateOidcDiscoveryMetadata({
   const tokenEndpoint = validateHttpsEndpoint(ownValue(metadata, "token_endpoint"), hosts);
   const jwksUri = validateHttpsEndpoint(ownValue(metadata, "jwks_uri"), hosts);
 
-  const responseTypes = stringSet(metadata, "response_types_supported");
+  const responseTypes = stringSet(metadata, "response_types_supported", true);
   const grantTypes = stringSet(metadata, "grant_types_supported");
   const tokenAuthMethods = stringSet(metadata, "token_endpoint_auth_methods_supported");
   const challengeMethods = stringSet(metadata, "code_challenge_methods_supported");
