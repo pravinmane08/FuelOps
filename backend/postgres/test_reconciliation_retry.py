@@ -201,7 +201,7 @@ class PostgresReconciliationRetryTests(unittest.TestCase):
             def deliver(self, _entry, *, deadline):
                 raise ApiError(503, "alert_transport_unavailable")
 
-        consumer = SyntheticReconciliationAlertConsumer(self.outbox, Unavailable())
+        consumer = SyntheticReconciliationAlertConsumer(self.outbox, Unavailable(), self.queue)
         with self.assertRaisesRegex(ApiError, "alert_transport_unavailable"):
             consumer.run_once(deadline=RequestDeadline(10), limit=1)
         self.assertEqual(
