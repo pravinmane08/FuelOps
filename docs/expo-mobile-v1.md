@@ -51,6 +51,8 @@ before rendering the app:
       origin: "https://fuelops.synthetic.invalid",
       getAccessToken: ({ signal }) =>
         nativeAuthProvider.getFreshAccessToken({ signal }),
+      subscribeConnectivity: (listener) =>
+        nativeConnectivityProvider.subscribe(listener),
     });
 
 The URL above is a reserved synthetic example, not a real service. The
@@ -72,6 +74,23 @@ authenticated app session ends. Do not put access tokens in Expo public
 environment variables, app config, logs, URLs or AsyncStorage. The API remains
 unconfigured in the sample app until a trusted native provider is injected;
 the offline viewer continues to work without it.
+
+### Connectivity transitions
+
+The runtime accepts an optional `subscribeConnectivity(listener)` provider.
+It must emit native reachability snapshots and return an unsubscribe function.
+A NetInfo-style snapshot with `isConnected: false` or
+`isInternetReachable: false` is offline; both values true is online; incomplete
+or unknown values remain unknown. Without a provider, connectivity remains
+unknown and existing explicit API/offline mode selection is unchanged.
+
+An offline transition aborts every managed API read, prevents new requests,
+and moves the API preview to an explicit offline state without showing stale
+API facts. The offline synthetic viewer remains available. When connectivity
+returns online while API mode is selected, the screen starts fresh GET reads;
+it never replays a command or resumes a cursor write. The native provider owns
+its own listener lifecycle and is removed when the dashboard runtime is
+replaced or disposed.
 
 ## Run locally
 
@@ -102,7 +121,9 @@ responses; they do not install Expo or launch a simulator in CI. They cover
 scope transitions, access-token provider invocation, HTTPS enforcement,
 generic auth failures, tenant isolation, cursor validation, runtime disposal,
 and the offline/API screen contract, including session replacement, disposal,
-in-flight cancellation and stale-client revocation. GitHub CI runs backend,
+in-flight cancellation, stale-client revocation, connectivity loss, request
+abort, and fresh reads after reconnect. These are deterministic provider
+contract tests, not Android/iOS radio or device tests. GitHub CI runs backend,
 PostgreSQL, web, mobile and browser jobs separately.
 
 ## Remaining production work
@@ -111,8 +132,8 @@ PostgreSQL, web, mobile and browser jobs separately.
   short-lived token refresh/outage policy.
 - Production API origin, secure device/session lifecycle and certificate
   policy review.
-- Native simulator/device builds, offline/online transition testing,
-  accessibility and full device UAT.
+- Native simulator/device builds and on-device verification of the injected
+  connectivity provider, accessibility and full device UAT.
 - Operational monitoring, privacy/security and accounting review.
 - Separately approved production rollout and backup/restore procedures.
 
