@@ -48,8 +48,8 @@ station, shift, request, DSN, token or exception data is included.
 
 Migration 0014 adds one latest-value JSONB snapshot row per worker process.
 The table is operational telemetry, not an append-only business or security
-audit. Each process must be configured with a fresh random UUID for its
-lifetime; do not derive it from a hostname, tenant, actor, station or request.
+audit. Each process must use a fresh random UUID for its lifetime; do not
+derive it from a hostname, tenant, actor, station or request.
 
 - publish_worker_snapshot(connection, worker_uuid, pool.metrics_snapshot())
   validates the exact process-local schema, prunes expired rows using the
@@ -63,53 +63,77 @@ lifetime; do not derive it from a hostname, tenant, actor, station or request.
   emits fixed pool metric names plus the live worker count. Worker UUIDs are
   never exposed as metric labels or values.
 
-A worker should publish at a bounded cadence comfortably shorter than the
-freshness window and retire its row during graceful shutdown. After an abrupt
-process death, its last snapshot can remain in the aggregate until it becomes
-stale; this creates a bounded overlap window after a rapid restart. The
-aggregator fails closed when no worker snapshots are fresh or when the worker
-limit is exceeded.
-
 Only PostgreSQL pool gauges and counters are aggregated. Reconciliation
 monitor observations remain process-local: their tumbling windows do not
 share a durable common boundary and must not be naively summed.
 
 The authenticated WSGI metrics gateway accepts an optional
-`aggregate_pool_metrics` callback. When supplied, the local pool argument may
-be `None`; the callback must return exactly
-`{"pool_snapshot": ..., "worker_count": ...}`. The gateway invokes it only
+aggregate_pool_metrics callback. When supplied, the local pool argument may
+be None; the callback must return exactly
+{"pool_snapshot": ..., "worker_count": ...}. The gateway invokes it only
 after verified identity and exact supervisor authorization, validates the
 aggregate against the fixed schema, renders the aggregate pool metrics plus a
-`fuelops_postgres_pool_workers` gauge, and continues to render the local
+fuelops_postgres_pool_workers gauge, and continues to render the local
 reconciliation monitor separately. Missing or stale worker snapshots,
 worker-limit violations, malformed aggregate results and database errors
 become generic 503 responses. The default process-local composition remains
 unchanged when no callback is supplied.
 
 A host callback should acquire one bounded connection lease for each scrape,
-call `aggregate_worker_snapshots(connection)`, and release the lease before
+call aggregate_worker_snapshots(connection), and release the lease before
 returning. The aggregator owns a bounded read transaction so the lease is
 returned idle. Do not reuse a connection concurrently or expose worker UUIDs.
 
-Example composition (the host still supplies its own verified identity and
-private-network controls):
+## Opt-in worker publisher lifecycle
 
-```python
-def read_cluster_pool_metrics():
-    with metrics_read_pool.lease() as connection:
-        return aggregate_worker_snapshots(connection)
+The documented publisher cadence and graceful-retirement gap now has a
+reusable implementation in backend/postgres/metrics_publisher.py:
+WorkerMetricsPublisher.
 
-app = application(
-    None, reconciliation_monitor, verifier, issuer, audience,
-    emit=telemetry_sink,
-    reader_tenant="synthetic-ops",
-    reader_actor="metrics-reviewer",
-    aggregate_pool_metrics=read_cluster_pool_metrics,
-)
-```
+- Construction is inert. A host explicitly calls start() after migration 0014
+  is applied; no WSGI request or import starts a thread.
+- A fresh random UUID is generated per publisher by default. An explicit
+  canonical UUID is accepted for deterministic tests only.
+- The first pool snapshot is published immediately, then every 20 seconds by
+  default. The interval is bounded to 0.1–300 seconds and must be no more than
+  one third of the configured freshness window. The freshness window remains
+  bounded to 5–3600 seconds and defaults to 90 seconds.
+- Every cycle takes a secret-safe snapshot from the observed pool, validates
+  the fixed pool schema, acquires one lease from a separate metrics-write pool,
+  and calls publish_worker_snapshot with the same freshness window. A separate
+  write pool prevents the publisher's own lease from inflating the pool being
+  measured.
+- Transient snapshot or database errors are not logged or exposed. They
+  increment a generic failure counter and the next bounded tick retries.
+  status_snapshot() returns only lifecycle state, counts, retirement status
+  and the age of the last successful publish; it includes no worker UUID or
+  exception text.
+- close(timeout_seconds=5) signals the loop, waits for an in-flight publish,
+  then attempts exactly one graceful retirement using the write pool. It
+  returns False if the thread did not stop before the timeout or retirement
+  failed. A timed-out close never races retirement against an in-flight
+  publish.
+- Shutdown order is publisher.close(), then the observed pool and metrics-write
+  pool. If close returns False while state is still running, keep the write
+  pool alive until the publisher stops. If the process is terminated
+  abruptly, PostgreSQL freshness expiry is the fallback cleanup mechanism.
+- The thread is daemonized so it cannot keep a terminating process alive, but
+  the host must still call close() during normal graceful shutdown.
 
-This is an opt-in WSGI composition only: no listener, scheduler, scrape
-target, TLS configuration or production identity integration is added.
+Example opt-in construction:
+
+    publisher = WorkerMetricsPublisher(
+        observed_pool=application_pool,
+        metrics_write_pool=metrics_write_pool,
+        interval_seconds=20,
+        stale_after_seconds=90,
+    )
+    publisher.start()
+
+The host remains responsible for a trusted, bounded connection factory and
+for keeping the separate metrics-write pool available until retirement ends.
+The publisher is not automatically attached to the WSGI gateway or any server
+process manager; each host must explicitly own its startup and shutdown calls.
 
 ## Verification
 
@@ -120,11 +144,15 @@ Run from the repository root:
 The PostgreSQL integration tests use isolated disposable schemas and synthetic
 UUIDs/snapshots. They cover aggregation across workers, replacement rather
 than double-counting, stale-row expiry, graceful retirement, worker-count
-bounds, strict schema validation and omission of worker identities. No
-production credentials, live station data, merge or deployment are part of
-this reference slice.
+bounds, strict schema validation, omission of worker identities, and the
+publisher's immediate/periodic write and graceful-retirement lifecycle. The
+publisher unit tests cover bounded cadence, one-shot startup, failure
+accounting, shutdown timeouts and the no-race retirement guarantee.
 
-Production adoption still requires a reviewed publisher cadence, host
-composition, TLS/private scrape topology, reconciliation aggregation design,
-alert thresholds/routing, retention, access controls, privacy/security review,
-operational runbooks and device/service UAT.
+No production credentials, live station data, merge or deployment are part
+of this reference slice.
+
+Production adoption still requires reviewed host composition, TLS/private
+scrape topology, reconciliation aggregation design, alert thresholds/routing,
+retention, access controls, privacy/security review, operational runbooks and
+device/service UAT.
