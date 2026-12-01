@@ -12,8 +12,8 @@ function unavailableError() {
 
 function validToken(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 8192 &&
-    value.trim() === value && !/^Bearer\\s/i.test(value) &&
-    !/[\\s\\u0000-\\u001f\\u007f]/.test(value);
+    value.trim() === value && !/^Bearer\s/i.test(value) &&
+    !/[\s\u0000-\u001f\u007f]/.test(value);
 }
 
 function normalizeSession(value) {
