@@ -1,9 +1,12 @@
 """Durable, bounded retry scheduling for the synthetic reconciliation outbox.
 
 Workers are invoked explicitly. This module does not start a scheduler, call a
-provider, or persist provider responses, credentials, tenant IDs, or actors.
+provider, or persist provider responses, credentials or request data. An
+authorized requeue persists only reviewer identifiers returned by its trusted
+authorization callback.
 """
 import math
+import re
 import uuid
 
 from postgres.reconciliation_outbox import _entry, entry_key
@@ -26,6 +29,7 @@ _REQUEUE_REASONS = frozenset({
     "operator_reviewed",
     "false_positive_rechecked",
 })
+_REVIEWER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 RECONCILE_RECEIPTS_SQL = """
     UPDATE fuelops_correction_reconciliation_alert_retry_state AS s
@@ -214,8 +218,9 @@ REQUEUE_SQL = """
         RETURNING s.outcome, s.window_seconds, s.window_start, s.generation
     )
     INSERT INTO fuelops_correction_reconciliation_alert_requeue
-        (outcome, window_seconds, window_start, generation, reason_code)
-    SELECT outcome, window_seconds, window_start, generation, %s
+        (outcome, window_seconds, window_start, generation, reason_code,
+         reviewer_tenant, reviewer_actor)
+    SELECT outcome, window_seconds, window_start, generation, %s, %s, %s
       FROM changed
     RETURNING generation
 """
@@ -228,7 +233,7 @@ class SyntheticReconciliationAlertRetryQueue:
     SKIP LOCKED. A crashed worker is reclaimable after lease expiry. Classified
     transient failures receive deterministic capped backoff; unknown failures
     are dead-lettered immediately. Requeue requires an injected authorization
-    callback and appends a reason-coded event without storing reviewer data.
+    callback and appends a reason-coded event with verified reviewer attribution.
     """
 
     def __init__(self, connection_scope, *, max_attempts=5,
@@ -368,7 +373,13 @@ class SyntheticReconciliationAlertRetryQueue:
 
     def requeue_dead_letter(self, entry, *, generation, reason_code,
                             reviewer, deadline):
-        """Requeue only after an injected trusted authorization check."""
+        """Requeue after trusted authorization returns the verified reviewer.
+
+        The callback validates the supplied reviewer against the trusted
+        identity boundary and returns exactly {"tenant": ..., "actor": ...}.
+        Those normalized identifiers, not caller-selected fields, are stored
+        in the append-only requeue event. Boolean authorization is insufficient.
+        """
         key = entry_key(entry)
         if (type(generation) is not int or generation < 1
                 or not isinstance(reason_code, str)
@@ -380,13 +391,22 @@ class SyntheticReconciliationAlertRetryQueue:
             authorized = self.authorize_requeue(reviewer, dict(entry), reason_code)
         except Exception:
             raise PermissionError("dead-letter requeue forbidden") from None
-        if authorized is not True:
+        if (type(authorized) is not dict
+                or set(authorized) != {"tenant", "actor"}):
+            raise PermissionError("dead-letter requeue forbidden")
+        reviewer_tenant = authorized["tenant"]
+        reviewer_actor = authorized["actor"]
+        if (not isinstance(reviewer_tenant, str)
+                or not _REVIEWER_ID.fullmatch(reviewer_tenant)
+                or not isinstance(reviewer_actor, str)
+                or not _REVIEWER_ID.fullmatch(reviewer_actor)):
             raise PermissionError("dead-letter requeue forbidden")
         deadline.remaining()
         with self.connection_scope(deadline=deadline) as connection:
             def write():
                 row = connection.execute(REQUEUE_SQL, (
                     key[0], key[1], key[2], generation, reason_code,
+                    reviewer_tenant, reviewer_actor,
                 )).fetchone()
                 if row is None:
                     return False
