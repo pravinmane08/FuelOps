@@ -84,6 +84,7 @@ class PostgresMetricsAggregationTests(unittest.TestCase):
             ),
         )
         result = aggregate_worker_snapshots(self.db)
+        self.assertEqual(self.db.info.transaction_status.name, "IDLE")
         self.assertEqual(result["worker_count"], 2)
         aggregate = result["pool_snapshot"]
         self.assertEqual(aggregate["max_size"], 7)

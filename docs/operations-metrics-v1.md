@@ -72,11 +72,44 @@ limit is exceeded.
 
 Only PostgreSQL pool gauges and counters are aggregated. Reconciliation
 monitor observations remain process-local: their tumbling windows do not
-share a durable common boundary and must not be naively summed. The existing
-/v1/operations/metrics WSGI composition is not automatically switched to this
-aggregator; a host must explicitly compose the shared pool snapshot and keep
-the monitor's local scope clear. No scheduler, network listener, scrape target,
-TLS configuration or production identity integration is added.
+share a durable common boundary and must not be naively summed.
+
+The authenticated WSGI metrics gateway accepts an optional
+`aggregate_pool_metrics` callback. When supplied, the local pool argument may
+be `None`; the callback must return exactly
+`{"pool_snapshot": ..., "worker_count": ...}`. The gateway invokes it only
+after verified identity and exact supervisor authorization, validates the
+aggregate against the fixed schema, renders the aggregate pool metrics plus a
+`fuelops_postgres_pool_workers` gauge, and continues to render the local
+reconciliation monitor separately. Missing or stale worker snapshots,
+worker-limit violations, malformed aggregate results and database errors
+become generic 503 responses. The default process-local composition remains
+unchanged when no callback is supplied.
+
+A host callback should acquire one bounded connection lease for each scrape,
+call `aggregate_worker_snapshots(connection)`, and release the lease before
+returning. The aggregator owns a bounded read transaction so the lease is
+returned idle. Do not reuse a connection concurrently or expose worker UUIDs.
+
+Example composition (the host still supplies its own verified identity and
+private-network controls):
+
+```python
+def read_cluster_pool_metrics():
+    with metrics_read_pool.lease() as connection:
+        return aggregate_worker_snapshots(connection)
+
+app = application(
+    None, reconciliation_monitor, verifier, issuer, audience,
+    emit=telemetry_sink,
+    reader_tenant="synthetic-ops",
+    reader_actor="metrics-reviewer",
+    aggregate_pool_metrics=read_cluster_pool_metrics,
+)
+```
+
+This is an opt-in WSGI composition only: no listener, scheduler, scrape
+target, TLS configuration or production identity integration is added.
 
 ## Verification
 

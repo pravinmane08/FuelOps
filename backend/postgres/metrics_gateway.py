@@ -45,7 +45,7 @@ def _authorize_metrics_reader(principal, tenant, actor):
 
 
 def application(pool, reconciliation_monitor, verifier, issuer, audience, emit,
-                *, reader_tenant, reader_actor,
+                *, reader_tenant, reader_actor, aggregate_pool_metrics=None,
                 identity_clock=time.time, telemetry_clock=time.monotonic):
     """Build the complete verified-identity and secret-safe telemetry WSGI app.
 
@@ -55,8 +55,13 @@ def application(pool, reconciliation_monitor, verifier, issuer, audience, emit,
     """
     pool_snapshot = getattr(pool, "metrics_snapshot", None)
     monitor_snapshot = getattr(reconciliation_monitor, "metrics_snapshot", None)
-    if not callable(pool_snapshot) or not callable(monitor_snapshot):
-        raise ValueError("metrics snapshot providers are required")
+    if not callable(monitor_snapshot):
+        raise ValueError("reconciliation metrics snapshot provider is required")
+    if aggregate_pool_metrics is None:
+        if not callable(pool_snapshot):
+            raise ValueError("pool metrics snapshot provider is required")
+    elif not callable(aggregate_pool_metrics):
+        raise ValueError("aggregate pool metrics provider must be callable")
     if not callable(verifier) or not callable(emit):
         raise ValueError("verifier and telemetry sink are required")
     reader_tenant = _configured_identifier(reader_tenant)
@@ -75,8 +80,21 @@ def application(pool, reconciliation_monitor, verifier, issuer, audience, emit,
             _authorize_metrics_reader(principal, reader_tenant, reader_actor)
 
             try:
+                if aggregate_pool_metrics is None:
+                    current_pool_snapshot = pool_snapshot()
+                    worker_count = None
+                    max_pool_size = 32
+                else:
+                    aggregate = aggregate_pool_metrics()
+                    if (type(aggregate) is not dict
+                            or set(aggregate) != {"pool_snapshot", "worker_count"}):
+                        raise ValueError("invalid aggregated pool metrics")
+                    current_pool_snapshot = aggregate["pool_snapshot"]
+                    worker_count = aggregate["worker_count"]
+                    max_pool_size = 4096
                 rendered = render_prometheus_metrics(
-                    pool_snapshot(), monitor_snapshot(),
+                    current_pool_snapshot, monitor_snapshot(),
+                    worker_count=worker_count, max_pool_size=max_pool_size,
                 )
                 body = rendered.encode("utf-8")
                 if len(body) > _MAX_RESPONSE_BYTES:

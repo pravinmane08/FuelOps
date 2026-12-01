@@ -216,6 +216,95 @@ class MetricsGatewayTests(unittest.TestCase):
         self.assertEqual(result["status"], 503)
         self.assertNotIn("must-not-be-rendered", result["body"].decode())
 
+
+    def test_shared_aggregation_is_rendered_without_worker_identity(self):
+        events = []
+        monitor = SnapshotProvider(reconciliation_snapshot())
+        aggregate_calls = []
+        aggregate_pool = pool_snapshot()
+        aggregate_pool["max_size"] = 40
+
+        def aggregate():
+            aggregate_calls.append("read")
+            return {"pool_snapshot": aggregate_pool, "worker_count": 2}
+
+        app = application(
+            None, monitor, verifier, ISSUER, AUDIENCE, events.append,
+            reader_tenant="synthetic-ops",
+            reader_actor="metrics-reviewer",
+            aggregate_pool_metrics=aggregate,
+            identity_clock=lambda: 100,
+        )
+        result = invoke(app)
+        body = result["body"].decode("utf-8")
+        self.assertEqual(result["status"], 200)
+        self.assertIn("fuelops_postgres_pool_max_size 40", body)
+        self.assertIn("fuelops_postgres_pool_workers 2", body)
+        self.assertIn("fuelops_reconciliation_alert_threshold 3", body)
+        self.assertEqual(aggregate_calls, ["read"])
+        self.assertEqual(monitor.calls, 1)
+        self.assertNotIn("11111111-1111-4111-8111-111111111111", body)
+        self.assertNotIn("synthetic-ops", body)
+        self.assertEqual(events[0]["route"], "operations.metrics")
+
+    def test_authentication_and_exact_reader_authorization_precede_aggregation(self):
+        events = []
+        monitor = SnapshotProvider(reconciliation_snapshot())
+        aggregate_calls = []
+
+        def aggregate():
+            aggregate_calls.append("read")
+            return {"pool_snapshot": pool_snapshot(), "worker_count": 1}
+
+        app = application(
+            None, monitor, verifier, ISSUER, AUDIENCE, events.append,
+            reader_tenant="synthetic-ops",
+            reader_actor="metrics-reviewer",
+            aggregate_pool_metrics=aggregate,
+            identity_clock=lambda: 100,
+        )
+        for token, expected in (
+            (None, 401),
+            ("wrong-actor-token", 403),
+            ("wrong-role-token", 403),
+        ):
+            with self.subTest(token=token):
+                self.assertEqual(invoke(app, token=token)["status"], expected)
+        self.assertEqual(aggregate_calls, [])
+        self.assertEqual(monitor.calls, 0)
+
+    def test_shared_aggregation_errors_and_invalid_shapes_fail_closed(self):
+        events = []
+        monitor = SnapshotProvider(reconciliation_snapshot())
+
+        def broken_aggregate():
+            raise RuntimeError("synthetic-database-detail")
+
+        app = application(
+            None, monitor, verifier, ISSUER, AUDIENCE, events.append,
+            reader_tenant="synthetic-ops",
+            reader_actor="metrics-reviewer",
+            aggregate_pool_metrics=broken_aggregate,
+            identity_clock=lambda: 100,
+        )
+        result = invoke(app)
+        self.assertEqual(result["status"], 503)
+        self.assertEqual(json.loads(result["body"]), {"error": "metrics_unavailable"})
+        self.assertNotIn("synthetic-database-detail", result["body"].decode())
+        self.assertEqual(monitor.calls, 0)
+
+        invalid = application(
+            None, monitor, verifier, ISSUER, AUDIENCE, events.append,
+            reader_tenant="synthetic-ops",
+            reader_actor="metrics-reviewer",
+            aggregate_pool_metrics=lambda: {
+                "pool_snapshot": pool_snapshot(), "worker_count": 129,
+            },
+            identity_clock=lambda: 100,
+        )
+        self.assertEqual(invoke(invalid)["status"], 503)
+        self.assertEqual(monitor.calls, 0)
+
     def test_metrics_route_has_one_fixed_telemetry_label(self):
         self.assertEqual(route_template(PATH), "operations.metrics")
         self.assertEqual(route_template(PATH + "/secret"), "unmatched")
@@ -236,6 +325,19 @@ class MetricsGatewayTests(unittest.TestCase):
                 object(), monitor, verifier, ISSUER, AUDIENCE,
                 lambda event: None,
                 reader_tenant="synthetic-ops", reader_actor="metrics-reviewer",
+            )
+        with self.assertRaises(ValueError):
+            application(
+                None, monitor, verifier, ISSUER, AUDIENCE,
+                lambda event: None,
+                reader_tenant="synthetic-ops", reader_actor="metrics-reviewer",
+            )
+        with self.assertRaises(ValueError):
+            application(
+                None, monitor, verifier, ISSUER, AUDIENCE,
+                lambda event: None,
+                reader_tenant="synthetic-ops", reader_actor="metrics-reviewer",
+                aggregate_pool_metrics=object(),
             )
 
 

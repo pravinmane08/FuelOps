@@ -110,12 +110,13 @@ def aggregate_worker_snapshots(
     """
     stale_seconds = _stale_seconds(stale_after_seconds)
     worker_limit = _max_workers(max_workers)
-    rows = connection.execute(
-        "SELECT pool_snapshot FROM " + _TABLE +
-        " WHERE captured_at >= clock_timestamp() - (%s * INTERVAL '1 second')"
-        " ORDER BY worker_instance_id LIMIT %s",
-        (stale_seconds, worker_limit + 1),
-    ).fetchall()
+    with connection.transaction():
+        rows = connection.execute(
+            "SELECT pool_snapshot FROM " + _TABLE +
+            " WHERE captured_at >= clock_timestamp() - (%s * INTERVAL '1 second')"
+            " ORDER BY worker_instance_id LIMIT %s",
+            (stale_seconds, worker_limit + 1),
+        ).fetchall()
     if len(rows) > worker_limit:
         raise ValueError("active_worker_limit_exceeded")
     if not rows:

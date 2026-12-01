@@ -175,9 +175,13 @@ def render_prometheus_pool_metrics(
     return "\n".join(lines) + "\n"
 
 
-def render_prometheus_metrics(pool_snapshot, reconciliation_snapshot):
-    """Render trusted fixed-schema pool and process-local monitor snapshots."""
-    lines = render_prometheus_pool_metrics(pool_snapshot).rstrip("\n").splitlines()
+def render_prometheus_metrics(
+    pool_snapshot, reconciliation_snapshot, *, worker_count=None, max_pool_size=32,
+):
+    """Render trusted pool metrics and a separately scoped local monitor snapshot."""
+    lines = render_prometheus_pool_metrics(
+        pool_snapshot, worker_count=worker_count, max_pool_size=max_pool_size,
+    ).rstrip("\n").splitlines()
     threshold, window_seconds, active, counts = _validate_monitor(
         reconciliation_snapshot,
     )
