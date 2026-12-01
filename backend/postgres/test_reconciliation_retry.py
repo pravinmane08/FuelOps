@@ -177,6 +177,18 @@ class PostgresReconciliationRetryTests(unittest.TestCase):
             "unclassified_failure",
         )
 
+    def test_provider_rate_limit_is_dead_lettered_without_early_retry(self):
+        claimed = self.queue.claim_due(deadline=RequestDeadline(10), limit=1)[0]
+        result = self.queue.record_failure(
+            self.entry, lease_token=claimed["lease_token"],
+            generation=claimed["generation"], attempt=claimed["attempt"],
+            failure_code="alert_rate_limited", deadline=RequestDeadline(10),
+        )
+        self.assertEqual(result["status"], "dead_lettered")
+        letters = self.queue.dead_letters(deadline=RequestDeadline(10))
+        self.assertEqual(letters[0]["failure_code"], "alert_rate_limited")
+        self.assertEqual(self.queue.claim_due(deadline=RequestDeadline(10)), [])
+
     def test_expired_final_worker_lease_becomes_dead_letter(self):
         one_attempt = SyntheticReconciliationAlertRetryQueue(
             self.scope, max_attempts=1, lease_seconds=5,
