@@ -39,6 +39,19 @@ class SyntheticConnectionPool:
         # Includes idle, leased and in-progress connection reservations.
         self._total = 0
         self._closed = False
+        # Counts are process-local and deliberately contain no connection,
+        # tenant, actor, DSN, exception or request identifiers.
+        self._leased = 0
+        self._creating = 0
+        self._waiting = 0
+        self._acquisitions = 0
+        self._created = 0
+        self._reused = 0
+        self._waits = 0
+        self._acquire_timeouts = 0
+        self._connect_failures = 0
+        self._discarded = 0
+        self._closed_idle = 0
 
     @staticmethod
     def _usable(connection):
@@ -69,20 +82,31 @@ class SyntheticConnectionPool:
                 if self._idle:
                     connection = self._idle.pop()
                     if self._usable(connection):
+                        self._leased += 1
+                        self._reused += 1
+                        self._acquisitions += 1
                         return connection
                     self._total -= 1
+                    self._discarded += 1
                     stale = connection
                     self._condition.notify()
                 elif self._total < self._max_size:
                     self._total += 1
+                    self._creating += 1
                     create = True
                 else:
                     remaining = capacity_until - time.monotonic()
                     if deadline is not None:
                         remaining = min(remaining, deadline.remaining())
                     if remaining <= 0:
+                        self._acquire_timeouts += 1
                         raise ApiError(503, "connection_pool_exhausted")
-                    self._condition.wait(remaining)
+                    self._waiting += 1
+                    self._waits += 1
+                    try:
+                        self._condition.wait(remaining)
+                    finally:
+                        self._waiting -= 1
             if stale is not None:
                 self._close(stale)
                 continue
@@ -92,11 +116,15 @@ class SyntheticConnectionPool:
                 except ApiError:
                     with self._condition:
                         self._total -= 1
+                        self._creating -= 1
+                        self._connect_failures += 1
                         self._condition.notify()
                     raise
                 except Exception:
                     with self._condition:
                         self._total -= 1
+                        self._creating -= 1
+                        self._connect_failures += 1
                         self._condition.notify()
                     raise ApiError(503, "connection_unavailable") from None
                 if deadline is not None:
@@ -106,26 +134,38 @@ class SyntheticConnectionPool:
                         self._close(connection)
                         with self._condition:
                             self._total -= 1
+                            self._creating -= 1
+                            self._discarded += 1
                             self._condition.notify()
                         raise
                 if not self._usable(connection):
                     self._close(connection)
                     with self._condition:
                         self._total -= 1
+                        self._creating -= 1
+                        self._connect_failures += 1
+                        self._discarded += 1
                         self._condition.notify()
                     raise ApiError(503, "connection_unavailable")
                 with self._condition:
+                    self._creating -= 1
                     if not self._closed:
+                        self._leased += 1
+                        self._acquisitions += 1
+                        self._created += 1
                         return connection
                     self._total -= 1
+                    self._discarded += 1
                     self._condition.notify_all()
                 self._close(connection)
                 raise ApiError(503, "connection_pool_closed")
 
     def _release(self, connection, reusable):
         with self._condition:
+            self._leased -= 1
             if self._closed or not reusable or not self._usable(connection):
                 self._total -= 1
+                self._discarded += 1
                 discard = True
             else:
                 self._idle.append(connection)
@@ -133,6 +173,34 @@ class SyntheticConnectionPool:
             self._condition.notify()
         if discard:
             self._close(connection)
+
+    def metrics_snapshot(self):
+        """Return a bounded, secret-safe process-local capacity snapshot.
+
+        This is an in-process diagnostic only. It is not an HTTP endpoint,
+        telemetry sink, durable metric or production monitoring integration.
+        The returned nested mapping is a fresh copy and contains counts only.
+        """
+        with self._condition:
+            return {
+                "max_size": self._max_size,
+                "total": self._total,
+                "idle": len(self._idle),
+                "leased": self._leased,
+                "creating": self._creating,
+                "waiting": self._waiting,
+                "closed": self._closed,
+                "counters": {
+                    "acquisitions": self._acquisitions,
+                    "created": self._created,
+                    "reused": self._reused,
+                    "waits": self._waits,
+                    "acquire_timeouts": self._acquire_timeouts,
+                    "connect_failures": self._connect_failures,
+                    "discarded": self._discarded,
+                    "closed_idle": self._closed_idle,
+                },
+            }
 
     @contextmanager
     def lease(self, *, deadline=None):
@@ -154,6 +222,7 @@ class SyntheticConnectionPool:
             self._closed = True
             idle, self._idle = self._idle, []
             self._total -= len(idle)
+            self._closed_idle += len(idle)
             self._condition.notify_all()
         for connection in idle:
             self._close(connection)
