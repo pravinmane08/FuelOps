@@ -102,6 +102,9 @@ class RequestTelemetryTests(unittest.TestCase):
             "/v1/stations/private/shifts/private/lifecycle": "shift.lifecycle",
             "/private": "unmatched",
             "/v1/stations/private/stock/" + "x" * 2000: "unmatched",
+            "/v1/reconciliation/alerts/dead-letters": "reconciliation.alert_dead_letter",
+            "/v1/reconciliation/alerts/dead-letters/requeue": "reconciliation.alert_dead_letter",
+            "/v1/reconciliation/alerts/dead-letters/history": "reconciliation.alert_dead_letter",
         }
         for path, expected in routes.items():
             with self.subTest(expected=expected):

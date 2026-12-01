@@ -12,6 +12,9 @@ from urllib.parse import parse_qsl
 
 from identity_adapter import VerifiedIdentityMiddleware
 from postgres.reconciliation_outbox import entry_key
+from postgres.reconciliation_alert_history import (
+    InvalidAuditCursor, SyntheticReconciliationAlertHistory,
+)
 from postgres.reconciliation_retry import SyntheticReconciliationAlertRetryQueue
 from postgres.request_deadline import RequestDeadline
 from request_telemetry import RequestTelemetry
@@ -19,8 +22,10 @@ from stock_api import ApiError, IDENTIFIER, Principal, json_response, read_paylo
 
 PATH = "/v1/reconciliation/alerts/dead-letters"
 REQUEUE_PATH = PATH + "/requeue"
+HISTORY_PATH = PATH + "/history"
 _QUEUE_EVENT = "correction_reconciliation_alert_dead_letters"
 _REQUEUE_EVENT = "correction_reconciliation_alert_requeue"
+_HISTORY_EVENT = "correction_reconciliation_alert_history"
 _REQUEUE_REASONS = frozenset({
     "provider_configuration_fixed",
     "operator_reviewed",
@@ -74,6 +79,29 @@ def _limit(query):
     return int(value)
 
 
+
+def _history_query(query):
+    if not isinstance(query, str) or len(query) > 1024:
+        raise ApiError(400, "invalid_query")
+    try:
+        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True,
+                          max_num_fields=2)
+    except ValueError:
+        raise ApiError(400, "invalid_query") from None
+    values = {}
+    for key, value in pairs:
+        if key not in ("limit", "cursor") or key in values:
+            raise ApiError(400, "invalid_query")
+        values[key] = value
+    limit_text = values.get("limit", "20")
+    if not _LIMIT.fullmatch(limit_text) or int(limit_text) > 100:
+        raise ApiError(400, "invalid_query")
+    cursor = values.get("cursor")
+    if cursor is not None and len(cursor) > 512:
+        raise ApiError(400, "invalid_history_cursor")
+    return int(limit_text), cursor
+
+
 def _serialize_dead_letter(item):
     timestamp = item.get("dead_lettered_at")
     if not isinstance(timestamp, datetime) or timestamp.tzinfo is None:
@@ -114,6 +142,9 @@ def application(connection_scope, verifier, issuer, audience, emit, *,
             if path == PATH:
                 if method != "GET":
                     raise ApiError(405, "method_not_allowed")
+            elif path == HISTORY_PATH:
+                if method != "GET":
+                    raise ApiError(405, "method_not_allowed")
             elif path == REQUEUE_PATH:
                 if method != "POST":
                     raise ApiError(405, "method_not_allowed")
@@ -122,6 +153,24 @@ def application(connection_scope, verifier, issuer, audience, emit, *,
 
             principal = environ.get("fuelops.principal")
             _authorize_reviewer(principal, reviewer_tenant, reviewer_actor)
+
+            if path == HISTORY_PATH:
+                limit, cursor = _history_query(environ.get("QUERY_STRING", ""))
+                deadline = RequestDeadline(request_timeout, clock=deadline_clock)
+                history = SyntheticReconciliationAlertHistory(connection_scope)
+                try:
+                    page = history.page(
+                        deadline=deadline, limit=limit, cursor=cursor,
+                    )
+                except InvalidAuditCursor:
+                    raise ApiError(400, "invalid_history_cursor") from None
+                except ApiError:
+                    raise
+                except Exception:
+                    raise ApiError(503, "reconciliation_retry_unavailable") from None
+                return json_response(start_response, "200 OK", {
+                    "event": _HISTORY_EVENT, **page,
+                })
 
             if path == PATH:
                 limit = _limit(environ.get("QUERY_STRING", ""))

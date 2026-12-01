@@ -1428,3 +1428,48 @@ Production still requires a reviewed global-reviewer policy, native OIDC
 configuration, operational session management, access/retention policy,
 security and accounting approval, and UAT. No production identity, network,
 provider, live station data, merge or deployment is used.
+
+
+## Restricted synthetic alert audit history
+
+The new backend PostgreSQL history adapter combines the append-only
+dead-letter and requeue tables into one read-only history stream. The opt-in
+gateway exposes:
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| GET | /v1/reconciliation/alerts/dead-letters/history?limit=20 | Read a bounded newest-first audit page |
+| GET | /v1/reconciliation/alerts/dead-letters/history?limit=20&cursor=... | Continue after the last event in the previous page |
+
+The history route uses the same exact configured global supervisor principal
+as dead-letter inspection and requeue. It authenticates before parsing query
+parameters or acquiring a database lease. Pages contain at most 100 events
+and use a URL-safe opaque keyset cursor over UTC timestamp, event type and
+event ID; the cursor is pagination state, not an authorization credential.
+Ordering is newest-first with deterministic tie-breakers. Repeat the first
+page to see events created after a prior page was read; pagination is not a
+long-lived database snapshot.
+
+Each event includes the canonical synthetic alert fact, generation and
+timestamp. Dead-letter events include the bounded attempt count and fixed
+failure code. Requeue events include the fixed reason code and only the
+verified reviewer tenant/actor pair persisted by migration 0013. Legacy
+requeue rows with both reviewer fields NULL remain explicitly unattributed;
+a partial reviewer pair or malformed stored row fails closed. Provider
+responses, exception text, credentials, tokens and request bodies are never
+returned. Request telemetry classifies the route with the existing fixed
+reconciliation.alert_dead_letter label.
+
+Driver-independent tests cover keyset ordering, cursor round trips and
+rejection, authorization before lease acquisition, bounded query validation,
+legacy unattributed rows and safe response shape. A disposable PostgreSQL
+integration test creates a synthetic dead letter, requeues it through the
+verified gateway, then reads both immutable events across two pages and
+checks reviewer attribution.
+
+This is a restricted read-only reference interface, not a production audit
+retention/export service. Production still requires a reviewed identity
+provider, operator authorization policy, retention/deletion and access
+controls, monitoring, security/accounting approval and UAT. Only synthetic
+facts and disposable PostgreSQL schemas are used; no production credentials,
+live data, merge or deployment is part of this workstream.

@@ -23,7 +23,10 @@ def route_template(path):
         return "reconciliation.alert_review"
     if parts == ["v1", "reconciliation", "alerts", "dead-letters"]:
         return "reconciliation.alert_dead_letter"
-    if parts == ["v1", "reconciliation", "alerts", "dead-letters", "requeue"]:
+    if parts in (
+            ["v1", "reconciliation", "alerts", "dead-letters", "requeue"],
+            ["v1", "reconciliation", "alerts", "dead-letters", "history"],
+    ):
         return "reconciliation.alert_dead_letter"
     if len(parts) not in (4, 5, 6, 7) or parts[:2] != ["v1", "stations"]:
         return "unmatched"
