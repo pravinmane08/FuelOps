@@ -17,6 +17,7 @@ RETRYABLE_FAILURE_CODES = frozenset({
 _FAILURE_CODES = RETRYABLE_FAILURE_CODES | frozenset({
     "alert_transport_unconfirmed",
     "alert_transport_failed",
+    "alert_rate_limited",
     "unclassified_failure",
     "worker_lease_expired",
 })
