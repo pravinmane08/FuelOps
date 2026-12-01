@@ -163,7 +163,7 @@ class ReconciliationAlertTransportTests(unittest.TestCase):
         consumer = SyntheticReconciliationAlertConsumer(outbox, sink)
         with self.assertRaises(ApiError) as raised:
             consumer.run_once(deadline=RequestDeadline(5))
-        self.assertEqual(raised.exception.code, "alert_transport_unavailable")
+        self.assertEqual(raised.exception.code, "alert_transport_failed")
         self.assertNotIn("bearer", str(raised.exception))
         self.assertEqual(calls, [True])
         self.assertEqual(outbox.acks, [])
