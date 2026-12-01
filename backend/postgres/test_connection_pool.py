@@ -150,6 +150,64 @@ class PoolTests(unittest.TestCase):
             self.assertFalse(held.closed)
         self.assertTrue(held.closed)
 
+    def test_metrics_snapshot_tracks_creation_reuse_release_and_close(self):
+        factory = Factory()
+        pool = SyntheticConnectionPool(factory, max_size=1)
+        initial = pool.metrics_snapshot()
+        self.assertEqual((initial["total"], initial["idle"], initial["leased"],
+                          initial["creating"], initial["waiting"]),
+                         (0, 0, 0, 0, 0))
+        self.assertEqual(initial["counters"]["acquisitions"], 0)
+
+        with pool.lease() as first:
+            active = pool.metrics_snapshot()
+            self.assertEqual((active["total"], active["leased"], active["idle"]),
+                             (1, 1, 0))
+            self.assertEqual(active["counters"]["created"], 1)
+        idle = pool.metrics_snapshot()
+        self.assertEqual((idle["total"], idle["leased"], idle["idle"]), (1, 0, 1))
+        self.assertEqual(idle["counters"]["acquisitions"], 1)
+
+        with pool.lease() as second:
+            self.assertIs(first, second)
+        reused = pool.metrics_snapshot()
+        self.assertEqual(reused["counters"]["reused"], 1)
+        self.assertEqual(reused["counters"]["acquisitions"], 2)
+
+        # Mutating a returned snapshot cannot mutate the pool's counters.
+        reused["counters"]["created"] = 999
+        self.assertEqual(pool.metrics_snapshot()["counters"]["created"], 1)
+
+        pool.close()
+        closed = pool.metrics_snapshot()
+        self.assertTrue(closed["closed"])
+        self.assertEqual((closed["total"], closed["idle"], closed["leased"]), (0, 0, 0))
+        self.assertEqual(closed["counters"]["closed_idle"], 1)
+        self.assertEqual(set(closed), {
+            "max_size", "total", "idle", "leased", "creating", "waiting", "closed", "counters",
+        })
+        self.assertNotIn("connection", json.dumps(closed).lower())
+        self.assertNotIn("dsn", json.dumps(closed).lower())
+
+    def test_metrics_count_capacity_timeouts_and_unhealthy_discards(self):
+        factory = Factory()
+        pool = SyntheticConnectionPool(factory, max_size=1, acquire_timeout=0.01)
+        with pool.lease():
+            with self.assertRaises(ApiError) as caught:
+                with pool.lease():
+                    self.fail("saturated pool leased a connection")
+            self.assertEqual(caught.exception.code, "connection_pool_exhausted")
+        snapshot = pool.metrics_snapshot()
+        self.assertEqual(snapshot["counters"]["acquire_timeouts"], 1)
+        self.assertEqual(snapshot["counters"]["waits"], 1)
+
+        with pool.lease() as connection:
+            connection.broken = True
+        snapshot = pool.metrics_snapshot()
+        self.assertEqual(snapshot["counters"]["discarded"], 1)
+        self.assertEqual(snapshot["total"], 0)
+        pool.close()
+
     def test_gateway_rejects_before_lease_and_reports_saturation_without_details(self):
         factory = Factory()
         pool = SyntheticConnectionPool(factory, max_size=1, acquire_timeout=0.02)
