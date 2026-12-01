@@ -1247,3 +1247,48 @@ The PostgreSQL reference pool exposes SyntheticConnectionPool.metrics_snapshot()
 The snapshot contains no connection objects, DSNs, request identifiers, tenant/actor values, exception text or credentials. Each call returns a fresh mapping; callers may serialize it in local synthetic tests without mutating pool state. It is intentionally not an HTTP route, telemetry sink, durable metric, alert, external delivery mechanism or production monitoring integration. A production service must separately choose an authenticated metrics endpoint/exporter, aggregation interval, cardinality policy, alert thresholds and retention/access controls after security review.
 
 Driver-independent tests verify creation/reuse/release/shutdown gauges, capacity wait/timeout counters, unhealthy connection discard and snapshot copy isolation. Only in-memory fake connections are used.
+
+
+## Provider-neutral outbound alert transport contract (synthetic only)
+
+The remaining external-routing gap now has a provider-neutral adapter boundary
+in `backend/postgres/reconciliation_transport.py`. It composes after the
+existing fixed-policy route sink and before the existing outbox receipt. It
+does **not** configure an HTTP client, webhook URL, paging vendor, credentials,
+scheduler or production destination.
+
+The adapter requires an exact mapping for the two fixed route classes:
+`security_review` and `operations_review`. Values are opaque destination
+handles, not URLs or caller-provided addresses. The route is derived only
+from the canonical outcome policy; an entry cannot select its own destination.
+Before invoking the injected transport, the adapter confirms the durable
+route fact. It sends only the fixed event name, adverse outcome, count,
+window size and canonical UTC window start.
+
+Each delivery attempt receives a stable SHA-256 idempotency key derived from
+the canonical route/outcome/window claim, plus a timeout no greater than the
+remaining request deadline or the configured two-second default (maximum ten
+seconds). The provider callable must enforce that timeout and deduplicate the
+key. It must return exactly `accepted` for a new acceptance or `duplicate`
+for an already accepted key. Exceptions and all other responses fail closed
+with a bounded error; provider response bodies and exception text are not
+forwarded. A successful duplicate is still sufficient for the consumer to
+append the outbox receipt.
+
+The adapter is synchronous and cannot forcibly interrupt an injected callable
+that ignores its timeout. If a provider accepts an alert but the local deadline
+expires before receipt acknowledgement, the entry remains pending and a later
+explicit run retries with the same idempotency key. This is **at-least-once
+attempt delivery with provider-side deduplication**, not an exactly-once or
+human-page guarantee. A production provider, endpoint allowlist, secret
+management, TLS policy, provider-specific acknowledgement semantics, retry
+budget, alert thresholds, monitoring, retention/access controls and security
+approval must be configured separately.
+
+Driver-independent tests use only synthetic route facts and an in-memory fake
+transport. They cover fixed destination selection, payload minimization,
+opaque destination validation, route-before-send ordering, generic provider
+failure, no receipt on unconfirmed delivery, deadline handling and stable
+idempotency across a post-send timeout. No network, live endpoint, production
+credential, real alert or station data is used. No scheduler, merge or
+deployment is introduced.
