@@ -1348,9 +1348,11 @@ reviewed provider boundary.
 
 Classified transient failures (`alert_transport_unavailable`,
 `request_deadline_exceeded` and `commit_outcome_unknown`) use deterministic
-5/10/20/40-second backoff, capped at five total attempts. Unclassified provider
-failures and malformed acknowledgements are dead-lettered immediately; raw
-exception text and provider response bodies are never stored. A failed durable
+5/10/20/40-second backoff between durable worker leases, capped at five leases
+per generation. The provider adapter retains its separate bounded in-call
+retry budget. Unclassified provider failures and malformed acknowledgements
+are dead-lettered immediately; raw exception text and provider response bodies
+are never stored. A failed durable
 failure update leaves the lease to expire and be reclaimed safely.
 
 Dead-letter history is append-only. Requeue is an explicit operation that
