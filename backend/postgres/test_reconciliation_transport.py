@@ -170,7 +170,7 @@ class ReconciliationAlertTransportTests(unittest.TestCase):
             return next(responses)
 
         sink = ReconciliationAlertTransport(RouteSink(), transport, DESTINATIONS)
-        ticks = iter((0, 0, 0, 0, 2))
+        ticks = iter((0, 0, 0, 0, 0, 2))
         expired = RequestDeadline(1, clock=ticks.__next__)
         with self.assertRaises(ApiError) as raised:
             SyntheticReconciliationAlertConsumer(outbox, sink).run_once(
