@@ -129,6 +129,16 @@ the native Keychain/Keystore and cryptographic adapters. See
 `docs/oidc-pkce-bootstrap-v1.md` for the complete contract and remaining
 production gates.
 
+
+The provider-neutral discovery validator in `mobile/oidc-discovery.mjs`
+checks a statically pinned issuer, exact HTTPS endpoint-host allowlist,
+authorization-code/public-client support, S256 PKCE, RS256 ID-token signing,
+and the authorization-response issuer parameter. It performs no fetch itself;
+the trusted native integration must retrieve metadata from the configured
+issuer and validate it before using any endpoint. When discovery is validated,
+pass its `requireIssuerResponseParameter` flag to the PKCE bootstrap so the
+callback must include the matching `iss` value.
+
 The runtime stores only the configured client and provider callback in
 memory. Replacing a registration or calling its disposer revokes that client,
 aborts all outstanding reads and notifies subscribed screens. The Expo screen
