@@ -159,6 +159,8 @@ class PrivateMetricsTLSServer:
         self._application = application
         self._host = _bind_host(host)
         self._port = _port(port)
+        if self._port == 0 and not ipaddress.ip_address(self._host).is_loopback:
+            raise ValueError("metrics_ephemeral_port_loopback_only")
         self._socket_timeout = _timeout(
             socket_timeout_seconds, minimum=_MIN_SOCKET_TIMEOUT,
             maximum=_MAX_SOCKET_TIMEOUT, code="metrics_socket_timeout_invalid",
