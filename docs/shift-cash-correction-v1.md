@@ -1337,11 +1337,14 @@ the existing append-only outbox, receipt and delivery facts. Every outbox row
 receives one retry-state row, including a backfill for existing synthetic
 entries. New outbox inserts seed retry state transactionally.
 
-The PostgreSQL consumer now claims due work with `FOR UPDATE SKIP LOCKED` and
-a random 30-second lease. Concurrent workers skip leased entries. A claim
-increments a durable attempt count; an expired final lease is moved to the
-dead-letter history on the next explicit worker invocation. A receipt and
-retry-state completion are committed in one transaction.
+When the consumer is paired with `ReconciliationAlertTransport` and a
+PostgreSQL outbox, it claims due work with `FOR UPDATE SKIP LOCKED` and a
+random 30-second lease. Other sinks retain the existing one-shot contract.
+Concurrent workers skip leased entries. A claim increments a durable attempt
+count; an expired final lease is moved to the dead-letter history on the next
+explicit worker invocation. A receipt and retry-state completion are committed
+in one transaction. The retry queue can also be injected explicitly for a
+reviewed provider boundary.
 
 Classified transient failures (`alert_transport_unavailable`,
 `request_deadline_exceeded` and `commit_outcome_unknown`) use deterministic
