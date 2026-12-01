@@ -14,7 +14,9 @@ import { initialSelection, selectProduct, selectShift, selectStation, viewFor } 
 import { DashboardReadError } from "./dashboard-read-client.mjs";
 import {
   getMobileDashboardClient,
+  getMobileDashboardConnectivity,
   subscribeMobileDashboard,
+  subscribeMobileConnectivity,
 } from "./dashboard-runtime.mjs";
 
 function Choices({ title, items, selected, onSelect }) {
@@ -95,6 +97,7 @@ export default function App() {
   const [apiShiftId, setApiShiftId] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [runtimeRevision, setRuntimeRevision] = useState(0);
+  const [connectivity, setConnectivity] = useState(() => getMobileDashboardConnectivity());
   const requestGeneration = useRef(0);
   const paginationController = useRef(null);
   const view = useMemo(() => {
@@ -107,25 +110,31 @@ export default function App() {
     setRuntimeRevision((current) => current + 1);
   }), []);
 
+  useEffect(() => subscribeMobileConnectivity(setConnectivity), []);
+
   useEffect(() => {
     if (mode !== "api" || !selection) return undefined;
     const generation = requestGeneration.current + 1;
     requestGeneration.current = generation;
     const controller = new AbortController();
+    const cleanup = () => {
+      controller.abort();
+      if (paginationController.current) {
+        paginationController.current.abort();
+        paginationController.current = null;
+      }
+      if (requestGeneration.current === generation) requestGeneration.current++;
+    };
     const client = getMobileDashboardClient();
-    setApiData(emptyApiState(client ? "loading" : "unconfigured"));
     setApiShiftId(null);
 
-    if (!client) {
-      return () => {
-        controller.abort();
-        if (paginationController.current) {
-          paginationController.current.abort();
-          paginationController.current = null;
-        }
-        if (requestGeneration.current === generation) requestGeneration.current++;
-      };
+    if (connectivity === "offline") {
+      setApiData(emptyApiState("offline"));
+      return cleanup;
     }
+
+    setApiData(emptyApiState(client ? "loading" : "unconfigured"));
+    if (!client) return cleanup;
 
     Promise.all([
       client.readBalance(selection.station, selection.product, controller.signal),
@@ -150,15 +159,8 @@ export default function App() {
       setApiData(emptyApiState("error", apiErrorMessage(error)));
     });
 
-    return () => {
-      controller.abort();
-      if (paginationController.current) {
-        paginationController.current.abort();
-        paginationController.current = null;
-      }
-      if (requestGeneration.current === generation) requestGeneration.current++;
-    };
-  }, [mode, selection && selection.station, selection && selection.product, reloadKey, runtimeRevision]);
+    return cleanup;
+  }, [mode, selection && selection.station, selection && selection.product, reloadKey, runtimeRevision, connectivity]);
 
   async function loadMore(kind) {
     const client = getMobileDashboardClient();
@@ -314,6 +316,14 @@ export default function App() {
                 <Text style={styles.errorText}>
                   Authenticated API is not configured. The native app must inject a trusted short-lived
                   session provider before this preview can connect. No facts are displayed.
+                </Text>
+              </View>
+            ) : null}
+            {apiData.status === "offline" ? (
+              <View accessibilityRole="alert" style={styles.alert}>
+                <Text style={styles.errorText}>
+                  Device is offline. Authenticated API reads are paused. Switch to the Offline synthetic
+                  viewer to continue reviewing local sample facts.
                 </Text>
               </View>
             ) : null}
