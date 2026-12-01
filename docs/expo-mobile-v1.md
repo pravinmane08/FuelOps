@@ -90,9 +90,11 @@ treat unverified claims as identity.
 The adapter refreshes when the access token has 60 seconds or less remaining,
 coalesces concurrent refreshes for the same session, and allows one cancelled
 request to stop waiting without cancelling another request's shared refresh.
-A session-ID change aborts the previous refresh. Refresh or session-store
-outages fail closed with a generic error; an expired token is never used as
-a fallback. No token is written to disk or logged. The returned callback has
+A session-ID change aborts the previous refresh. A failed refresh starts a
+five-second retry cooldown so repeated dashboard reads do not hammer an
+unavailable issuer. Refresh or session-store outages fail closed with a
+generic error; an expired token is never used as a fallback. The current
+session snapshot is held in memory only; no token is written to disk or logged. The returned callback has
 a `dispose()` method; the dashboard runtime invokes it when the runtime is
 replaced or disposed, clearing its in-memory session and aborting refresh.
 Create one provider per native app session and do not reuse it after disposal.
