@@ -40,6 +40,10 @@ function retire(registration) {
     try { registration.stopConnectivity(); } catch { /* Teardown remains best-effort. */ }
   }
   registration.stopConnectivity = null;
+  if (typeof registration.disposeAuthProvider === "function") {
+    try { registration.disposeAuthProvider(); } catch { /* Session teardown remains fail-closed. */ }
+  }
+  registration.disposeAuthProvider = null;
   registration.connectivity = "unknown";
 }
 
@@ -109,9 +113,14 @@ export function configureMobileDashboard(options) {
   }
   const client = createMobileDashboardReadClient(clientOptions);
   if (activeRegistration) retire(activeRegistration);
+  const tokenProvider = clientOptions.getAccessToken;
+  const disposeAuthProvider = tokenProvider && typeof tokenProvider.dispose === "function"
+    ? () => tokenProvider.dispose()
+    : null;
 
   const registration = {
     client,
+    disposeAuthProvider,
     controllers: new Set(),
     disposed: false,
     connectivity: "unknown",
