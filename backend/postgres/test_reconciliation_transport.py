@@ -278,7 +278,7 @@ class ReconciliationAlertTransportTests(unittest.TestCase):
             SyntheticReconciliationAlertConsumer(outbox, sink).run_once(
                 deadline=RequestDeadline(5, clock=clock),
             )
-        self.assertEqual(raised.exception.code, "alert_transport_unavailable")
+        self.assertEqual(raised.exception.code, "alert_rate_limited")
         self.assertEqual(len(calls), 3)
         self.assertEqual(clock.sleeps, [0.05, 0.1])
         self.assertEqual(outbox.acks, [])
