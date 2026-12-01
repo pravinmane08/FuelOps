@@ -1292,3 +1292,39 @@ failure, no receipt on unconfirmed delivery, deadline handling and stable
 idempotency across a post-send timeout. No network, live endpoint, production
 credential, real alert or station data is used. No scheduler, merge or
 deployment is introduced.
+
+## Bounded provider retry budget (synthetic only)
+
+The provider-neutral transport now supports a bounded synchronous retry
+policy without configuring a real provider. A trusted provider adapter may
+raise RetryableAlertTransportError only when it has positively classified
+a transient condition such as a temporary service failure or rate limit.
+Unknown exceptions, malformed responses and ordinary failures are not
+retried.
+
+The default policy allows at most three total attempts with 50 ms then 100 ms
+exponential backoff and a 500 ms maximum delay. Configuration is bounded to
+1–5 attempts, a positive backoff base no greater than one second, and a
+maximum retry delay no greater than two seconds. A provider retry-after
+value is honoured when it fits the configured maximum; if it exceeds the
+maximum, the adapter fails closed rather than retrying before the provider's
+requested time. The same destination, minimal payload and stable idempotency
+key are reused for every attempt. Each attempt receives a timeout bounded by
+the remaining request deadline, and no sleep begins unless the complete delay
+fits that deadline.
+
+Exhaustion returns the existing generic alert_transport_unavailable error.
+The consumer does not append a receipt, so the durable outbox entry remains
+pending for a later explicit invocation. If the provider accepted an earlier
+attempt but its acknowledgement was lost, the repeated key lets the provider
+return duplicate safely. This is a bounded attempt budget, not a scheduler,
+durable attempt counter, automatic retry queue, dead-letter policy or
+exactly-once delivery guarantee. Provider-specific classification and
+idempotency still require a reviewed adapter.
+
+Driver-independent tests use a fake clock, fake sleeper and in-memory
+transport only. They cover transient retries, same-key duplicate recovery,
+retry exhaustion, rate-limit compliance, deadline suppression and invalid
+retry configuration. No network, provider credential, real alert or station
+data is used.
+

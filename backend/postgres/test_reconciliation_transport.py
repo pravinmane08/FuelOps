@@ -3,7 +3,9 @@ import unittest
 
 from postgres.reconciliation_delivery import SyntheticReconciliationAlertConsumer
 from postgres.reconciliation_route import ROUTES
-from postgres.reconciliation_transport import ReconciliationAlertTransport
+from postgres.reconciliation_transport import (
+    ReconciliationAlertTransport, RetryableAlertTransportError,
+)
 from postgres.request_deadline import RequestDeadline
 from stock_api import ApiError
 
@@ -43,6 +45,20 @@ class Outbox:
     def acknowledge(self, entry, *, deadline):
         self.acks.append(dict(entry))
         return True
+
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
 
 
 class ReconciliationAlertTransportTests(unittest.TestCase):
@@ -184,6 +200,141 @@ class ReconciliationAlertTransportTests(unittest.TestCase):
         )
         self.assertEqual(sent[0]["idempotency_key"], sent[1]["idempotency_key"])
         self.assertEqual(outbox.acks, [ENTRY])
+
+
+    def test_retryable_failures_retry_with_same_key_and_ack_only_after_acceptance(self):
+        clock = FakeClock()
+        outbox = Outbox()
+        route = RouteSink()
+        sent = []
+
+        def transport(**kwargs):
+            sent.append(kwargs)
+            if len(sent) < 3:
+                raise RetryableAlertTransportError()
+            return "accepted"
+
+        sink = ReconciliationAlertTransport(
+            route, transport, DESTINATIONS, timeout=5,
+            sleep=clock.sleep,
+        )
+        result = SyntheticReconciliationAlertConsumer(outbox, sink).run_once(
+            deadline=RequestDeadline(5, clock=clock),
+        )
+
+        self.assertEqual(len(sent), 3)
+        self.assertEqual(clock.sleeps, [0.05, 0.1])
+        self.assertEqual(len(route.calls), 1)
+        self.assertEqual(len({item["idempotency_key"] for item in sent}), 1)
+        self.assertEqual([item["timeout_seconds"] for item in sent],
+                         [5.0, 4.95, 4.85])
+        self.assertEqual(result, {
+            "event": "correction_reconciliation_alert_delivery_batch",
+            "observed": 1, "new_confirmations": 1, "new_receipts": 1,
+        })
+        self.assertEqual(outbox.acks, [ENTRY])
+
+    def test_retry_after_is_honoured_and_duplicate_confirms_lost_ack(self):
+        clock = FakeClock()
+        sent = []
+        responses = iter((
+            RetryableAlertTransportError(retry_after_seconds=0.2),
+            "duplicate",
+        ))
+
+        def transport(**kwargs):
+            sent.append(kwargs)
+            response = next(responses)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        sink = ReconciliationAlertTransport(
+            RouteSink(), transport, DESTINATIONS, sleep=clock.sleep,
+        )
+        self.assertFalse(sink.deliver(
+            ENTRY, deadline=RequestDeadline(5, clock=clock),
+        ))
+        self.assertEqual(clock.sleeps, [0.2])
+        self.assertEqual(sent[0]["idempotency_key"], sent[1]["idempotency_key"])
+
+    def test_retry_exhaustion_does_not_acknowledge(self):
+        clock = FakeClock()
+        outbox = Outbox()
+        calls = []
+
+        def unavailable(**_kwargs):
+            calls.append(True)
+            raise RetryableAlertTransportError()
+
+        sink = ReconciliationAlertTransport(
+            RouteSink(), unavailable, DESTINATIONS, sleep=clock.sleep,
+        )
+        with self.assertRaises(ApiError) as raised:
+            SyntheticReconciliationAlertConsumer(outbox, sink).run_once(
+                deadline=RequestDeadline(5, clock=clock),
+            )
+        self.assertEqual(raised.exception.code, "alert_transport_unavailable")
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(clock.sleeps, [0.05, 0.1])
+        self.assertEqual(outbox.acks, [])
+
+    def test_rate_limit_beyond_retry_cap_is_not_retried_early(self):
+        clock = FakeClock()
+        outbox = Outbox()
+        calls = []
+
+        def rate_limited(**_kwargs):
+            calls.append(True)
+            raise RetryableAlertTransportError(retry_after_seconds=0.75)
+
+        sink = ReconciliationAlertTransport(
+            RouteSink(), rate_limited, DESTINATIONS, sleep=clock.sleep,
+        )
+        with self.assertRaises(ApiError) as raised:
+            SyntheticReconciliationAlertConsumer(outbox, sink).run_once(
+                deadline=RequestDeadline(5, clock=clock),
+            )
+        self.assertEqual(raised.exception.code, "alert_transport_unavailable")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(clock.sleeps, [])
+        self.assertEqual(outbox.acks, [])
+
+    def test_retry_is_suppressed_when_deadline_cannot_fit_backoff(self):
+        clock = FakeClock()
+        outbox = Outbox()
+        calls = []
+
+        def unavailable(**_kwargs):
+            calls.append(True)
+            raise RetryableAlertTransportError()
+
+        sink = ReconciliationAlertTransport(
+            RouteSink(), unavailable, DESTINATIONS, sleep=clock.sleep,
+        )
+        with self.assertRaises(ApiError) as raised:
+            SyntheticReconciliationAlertConsumer(outbox, sink).run_once(
+                deadline=RequestDeadline(0.02, clock=clock),
+            )
+        self.assertEqual(raised.exception.code, "alert_transport_unavailable")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(clock.sleeps, [])
+        self.assertEqual(outbox.acks, [])
+
+    def test_retry_configuration_and_retry_after_are_bounded(self):
+        for kwargs in (
+            {"max_attempts": 0}, {"max_attempts": 6},
+            {"max_attempts": True}, {"backoff_base_seconds": 0},
+            {"max_retry_delay_seconds": 0.01},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                ReconciliationAlertTransport(
+                    RouteSink(), lambda **_kwargs: "accepted",
+                    DESTINATIONS, **kwargs,
+                )
+        for value in (-0.1, float("inf"), True, "0.1"):
+            with self.subTest(retry_after=value), self.assertRaises(ValueError):
+                RetryableAlertTransportError(value)
 
 
 if __name__ == "__main__":

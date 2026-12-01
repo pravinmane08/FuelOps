@@ -8,6 +8,7 @@ explicit accepted/duplicate response.
 import hashlib
 import math
 import re
+import time
 from collections.abc import Mapping
 
 from postgres.reconciliation_outbox import entry_key
@@ -17,6 +18,24 @@ from stock_api import ApiError
 _EVENT = "fuelops_reconciliation_alert_v1"
 _DESTINATION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _TRANSPORT_RESULTS = frozenset(("accepted", "duplicate"))
+
+
+class RetryableAlertTransportError(Exception):
+    """Explicit transient-failure signal from a trusted provider adapter.
+
+    Only this typed signal is eligible for retry. Provider exception text is
+    deliberately not retained or exposed by the transport boundary.
+    """
+
+    def __init__(self, retry_after_seconds=None):
+        if (retry_after_seconds is not None and
+                (isinstance(retry_after_seconds, bool)
+                 or not isinstance(retry_after_seconds, (int, float))
+                 or not math.isfinite(retry_after_seconds)
+                 or retry_after_seconds < 0)):
+            raise ValueError("retry-after must be a finite nonnegative duration")
+        self.retry_after_seconds = retry_after_seconds
+        super().__init__("retryable alert transport failure")
 
 
 def _destinations(value):
@@ -72,16 +91,37 @@ class ReconciliationAlertTransport:
     a later explicit run safely retries with the same key.
     """
 
-    def __init__(self, route_sink, transport, destinations, *, timeout=2.0):
+    def __init__(self, route_sink, transport, destinations, *, timeout=2.0,
+                 max_attempts=3, backoff_base_seconds=0.05,
+                 max_retry_delay_seconds=0.5, sleep=time.sleep):
         if not callable(getattr(route_sink, "deliver", None)) or not callable(transport):
             raise ValueError("route sink and transport callable are required")
         if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
                 or not math.isfinite(timeout) or not 0 < timeout <= 10):
             raise ValueError("transport timeout must be finite and between 0 and 10 seconds")
+        if (isinstance(max_attempts, bool) or not isinstance(max_attempts, int)
+                or not 1 <= max_attempts <= 5):
+            raise ValueError("transport attempts must be an integer from 1 to 5")
+        if (isinstance(backoff_base_seconds, bool)
+                or not isinstance(backoff_base_seconds, (int, float))
+                or not math.isfinite(backoff_base_seconds)
+                or not 0 < backoff_base_seconds <= 1):
+            raise ValueError("retry backoff base must be finite and between 0 and 1 second")
+        if (isinstance(max_retry_delay_seconds, bool)
+                or not isinstance(max_retry_delay_seconds, (int, float))
+                or not math.isfinite(max_retry_delay_seconds)
+                or not backoff_base_seconds <= max_retry_delay_seconds <= 2):
+            raise ValueError("maximum retry delay must be between the base and 2 seconds")
+        if not callable(sleep):
+            raise ValueError("retry sleep function is required")
         self.route_sink = route_sink
         self.transport = transport
         self.destinations = _destinations(destinations)
         self.timeout = float(timeout)
+        self.max_attempts = max_attempts
+        self.backoff_base_seconds = float(backoff_base_seconds)
+        self.max_retry_delay_seconds = float(max_retry_delay_seconds)
+        self.sleep = sleep
 
     def deliver(self, entry, *, deadline):
         """Persist route, call provider once, and return new/duplicate status."""
@@ -96,19 +136,39 @@ class ReconciliationAlertTransport:
         if type(routed) is not bool:
             raise ValueError("invalid reconciliation route confirmation")
 
-        remaining = deadline.remaining()
-        timeout = min(self.timeout, remaining)
-        try:
-            result = self.transport(
-                destination=destination,
-                idempotency_key=key,
-                payload=dict(payload),
-                timeout_seconds=timeout,
-            )
-        except Exception:
-            # Provider details can contain addresses, response bodies or
-            # credentials. Keep the public failure deliberately generic.
-            raise ApiError(503, "alert_transport_unavailable") from None
+        for attempt in range(self.max_attempts):
+            timeout = min(self.timeout, deadline.remaining())
+            try:
+                result = self.transport(
+                    destination=destination,
+                    idempotency_key=key,
+                    payload=dict(payload),
+                    timeout_seconds=timeout,
+                )
+            except RetryableAlertTransportError as exc:
+                # Retry only an explicit provider classification. Every
+                # attempt reuses the same idempotency key and bounded payload.
+                if attempt + 1 >= self.max_attempts:
+                    raise ApiError(503, "alert_transport_unavailable") from None
+                delay = self.backoff_base_seconds * (2 ** attempt)
+                if exc.retry_after_seconds is not None:
+                    delay = max(delay, exc.retry_after_seconds)
+                if delay > self.max_retry_delay_seconds:
+                    # Do not violate a provider rate limit to fit our budget.
+                    raise ApiError(503, "alert_transport_unavailable") from None
+                if delay >= deadline.remaining():
+                    raise ApiError(503, "alert_transport_unavailable") from None
+                try:
+                    self.sleep(delay)
+                except Exception:
+                    raise ApiError(503, "alert_transport_unavailable") from None
+                deadline.remaining()
+                continue
+            except Exception:
+                # Unknown failures are not assumed transient. Never expose
+                # addresses, response bodies, provider details or credentials.
+                raise ApiError(503, "alert_transport_unavailable") from None
+            break
 
         if not isinstance(result, str) or result not in _TRANSPORT_RESULTS:
             raise ApiError(503, "alert_transport_unconfirmed")
