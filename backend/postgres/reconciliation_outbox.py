@@ -7,6 +7,7 @@ idempotency key; no request identity or caller-selected destination is used.
 """
 from datetime import datetime, timezone
 import re
+import uuid
 
 from postgres.transaction_retry import run_command_transaction, run_read_transaction
 
@@ -46,6 +47,36 @@ ACK_EXISTS_SQL = """
         USING (outcome, window_seconds, window_start)
      WHERE r.outcome = %s AND r.window_seconds = %s AND r.window_start = %s
        AND c.threshold = %s
+"""
+LEASE_COMPLETE_SQL = """
+    UPDATE fuelops_correction_reconciliation_alert_retry_state AS s
+       SET completed_at = transaction_timestamp(),
+           lease_token = NULL,
+           lease_expires_at = NULL
+      FROM fuelops_correction_reconciliation_alert_claim AS c
+     WHERE s.outcome = %s AND s.window_seconds = %s AND s.window_start = %s
+       AND c.outcome = s.outcome
+       AND c.window_seconds = s.window_seconds
+       AND c.window_start = s.window_start
+       AND c.threshold = %s
+       AND s.generation = %s
+       AND s.lease_token = %s
+       AND s.lease_expires_at > transaction_timestamp()
+       AND s.completed_at IS NULL
+       AND s.dead_lettered_at IS NULL
+    RETURNING s.outcome
+"""
+LEASE_COMPLETE_EXISTS_SQL = """
+    SELECT 1
+      FROM fuelops_correction_reconciliation_alert_receipt AS r
+      JOIN fuelops_correction_reconciliation_alert_claim AS c
+        USING (outcome, window_seconds, window_start)
+      JOIN fuelops_correction_reconciliation_alert_retry_state AS s
+        USING (outcome, window_seconds, window_start)
+     WHERE r.outcome = %s AND r.window_seconds = %s AND r.window_start = %s
+       AND c.threshold = %s
+       AND s.generation = %s
+       AND s.completed_at IS NOT NULL
 """
 
 
@@ -101,10 +132,9 @@ class SyntheticReconciliationAlertOutbox:
     """Read pending handoffs and explicitly acknowledge a synthetic receipt.
 
     The trusted scope supplies an idle READ COMMITTED connection in the
-    isolated schema. Pending reads do not reserve work: multiple consumers
-    may see the same entry and must use its composite key idempotently.
-    Acknowledgement is a separate append-only transaction, not proof that an
-    external sink received anything. Never acknowledge before sink success.
+    isolated schema. Legacy pending reads do not reserve work. The optional
+    lease-aware acknowledgement is used by the durable retry consumer and
+    completes retry state in the same transaction as the append-only receipt.
     """
 
     def __init__(self, connection_scope):
@@ -136,17 +166,38 @@ class SyntheticReconciliationAlertOutbox:
 
             return run_read_transaction(connection, read, deadline=deadline)
 
-    def acknowledge(self, entry, *, deadline):
+    def acknowledge(self, entry, *, deadline, lease_token=None, generation=None):
         """Append one explicit receipt; identical acknowledgement is a no-op.
 
-        An unknown key or mismatched threshold is rejected. An ambiguous
-        commit is not replayed or treated as delivery; the caller may inspect
-        pending state on a fresh lease under a separately reviewed policy.
+        When a retry lease is supplied, it must still be current. Completion
+        and receipt insertion share one transaction, so an ambiguous commit
+        cannot leave a completed receipt with an active retry lease.
         """
         key = entry_key(entry)
+        if (lease_token is None) != (generation is None):
+            raise ValueError("reconciliation alert lease is incomplete")
+        if lease_token is not None:
+            try:
+                token = str(uuid.UUID(lease_token))
+            except (ValueError, TypeError, AttributeError):
+                raise ValueError("invalid reconciliation alert lease") from None
+            if (token != lease_token or type(generation) is not int
+                    or generation < 1):
+                raise ValueError("invalid reconciliation alert lease")
         deadline.remaining()
         with self.connection_scope(deadline=deadline) as connection:
             def write():
+                if lease_token is not None:
+                    completed = connection.execute(
+                        LEASE_COMPLETE_SQL, key + (generation, lease_token),
+                    ).fetchone()
+                    if completed is None:
+                        prior = connection.execute(
+                            LEASE_COMPLETE_EXISTS_SQL, key + (generation,),
+                        ).fetchone()
+                        if prior == (1,):
+                            return False
+                        raise ValueError("reconciliation alert lease lost")
                 row = connection.execute(ACK_SQL, key).fetchone()
                 if row is not None:
                     if row != (entry["outcome"],):
