@@ -7,7 +7,9 @@ import {
 import {
   configureMobileDashboard,
   getMobileDashboardClient,
+  getMobileDashboardConnectivity,
   subscribeMobileDashboard,
+  subscribeMobileConnectivity,
 } from "./dashboard-runtime.mjs";
 
 function response(body, status = 200, type = "application/json") {
@@ -282,4 +284,71 @@ test("Expo screen exposes opt-in API loading, empty, auth, error and cursor stat
   assert.match(app, /Previously loaded facts remain visible/);
   assert.match(app, /Offline synthetic viewer/);
   assert.doesNotMatch(app, /AsyncStorage|localStorage|sessionStorage|Authorization\s*:/);
+});
+
+
+test("native connectivity transitions abort offline reads and resume fresh reads online", async () => {
+  let publish;
+  let requestSignal;
+  let fetchCalls = 0;
+  let stopCalls = 0;
+  const dispose = configureMobileDashboard({
+    ...clientOptions((_url, options) => {
+      fetchCalls++;
+      requestSignal = options.signal;
+      if (fetchCalls === 1) {
+        return new Promise((_resolve, reject) => {
+          const abort = () => {
+            const error = new Error("aborted");
+            error.name = "AbortError";
+            reject(error);
+          };
+          if (options.signal.aborted) abort();
+          else options.signal.addEventListener("abort", abort, { once: true });
+        });
+      }
+      return Promise.resolve(response({ ...scope, balance_litres: "10.000" }));
+    }),
+    subscribeConnectivity(listener) {
+      publish = listener;
+      listener({ isConnected: true, isInternetReachable: true });
+      return () => { stopCalls++; };
+    },
+  });
+  assert.equal(getMobileDashboardConnectivity(), "online");
+  const observed = [];
+  const unsubscribe = subscribeMobileConnectivity((state) => observed.push(state));
+  const client = getMobileDashboardClient();
+  const pending = client.readBalance("station-1", "diesel");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fetchCalls, 1);
+
+  publish({ isConnected: false, isInternetReachable: false });
+  assert.equal(getMobileDashboardConnectivity(), "offline");
+  assert.equal(requestSignal.aborted, true);
+  await assert.rejects(pending, (error) => error.name === "AbortError");
+  await assert.rejects(client.readBalance("station-1", "diesel"),
+    (error) => error.name === "AbortError");
+  assert.equal(fetchCalls, 1, "offline reads must not reach fetch");
+
+  publish({ isConnected: true, isInternetReachable: true });
+  assert.equal(getMobileDashboardConnectivity(), "online");
+  const fresh = await client.readBalance("station-1", "diesel");
+  assert.equal(fresh.balance_litres, "10.000");
+  assert.equal(fetchCalls, 2, "reconnect starts a fresh read, not a replay");
+
+  dispose();
+  assert.equal(stopCalls, 1);
+  assert.equal(getMobileDashboardConnectivity(), "unknown");
+  assert.deepEqual(observed, ["online", "offline", "online", "unknown"]);
+  unsubscribe();
+});
+
+test("connectivity provider must return a teardown function", () => {
+  assert.throws(() => configureMobileDashboard({
+    ...clientOptions(async () => response({ ...scope, balance_litres: "10.000" })),
+    subscribeConnectivity: () => undefined,
+  }), /invalid_connectivity_subscription/);
+  assert.equal(getMobileDashboardClient(), null);
+  assert.equal(getMobileDashboardConnectivity(), "unknown");
 });
