@@ -2,8 +2,8 @@
 
 A confirmation is a durable fact in an isolated synthetic schema, not proof
 of external routing, paging or production delivery. The consumer never
-acknowledges before the sink confirms the exact stable outbox key. When given
-a PostgreSQL outbox it automatically uses the durable retry lease boundary.
+acknowledges before the sink confirms the exact stable outbox key. When paired
+with the provider transport and a PostgreSQL outbox it uses durable retry leases.
 """
 from postgres.reconciliation_outbox import entry_key
 from postgres.reconciliation_retry import (
