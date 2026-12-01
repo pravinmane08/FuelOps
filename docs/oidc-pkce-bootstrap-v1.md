@@ -56,6 +56,61 @@ refresh tokens. `cancelAuthorization()` clears a pending transaction.
 callback and exchange errors use fixed generic codes rather than provider
 details.
 
+## Pinned discovery metadata contract
+
+`mobile/oidc-discovery.mjs` validates an already-retrieved discovery
+document against an issuer and exact DNS-host allowlist supplied by trusted
+startup configuration. It performs no network request and never chooses the
+issuer or hosts from a callback, token, or discovery response.
+
+The validator fails closed unless all of the following are true:
+
+- The metadata issuer exactly equals the configured HTTPS issuer.
+- Authorization, token, and JWKS endpoints use HTTPS on port 443, contain no
+  user-info, query or fragment, and use an exact allowlisted DNS hostname.
+- The provider explicitly supports the authorization-code response and grant,
+  public-client token authentication method `none`, and PKCE `S256`.
+- The provider advertises `RS256` ID-token signatures, an OIDC subject type,
+  the `openid` scope, and
+  `authorization_response_iss_parameter_supported: true`.
+
+The returned frozen configuration contains only the three validated endpoint
+URLs and fixed protocol choices. Arbitrary provider metadata, registration
+URLs, error text, or other fields are not passed through.
+
+Pass the returned issuer-response requirement into the PKCE transaction:
+
+```js
+const discovery = validateOidcDiscoveryMetadata({
+  metadata: parsedDiscoveryDocument,
+  expectedIssuer: configuredIssuer,
+  allowedHosts: ["issuer.synthetic.invalid", "keys.synthetic.invalid"],
+});
+const bootstrap = createOidcPkceBootstrap({
+  issuer: discovery.issuer,
+  clientId,
+  redirectUri,
+  requireIssuerResponseParameter: discovery.requireIssuerResponseParameter,
+  secureStore,
+  randomBase64Url,
+  sha256Base64Url,
+  exchangeAuthorizationCode,
+});
+```
+
+The bootstrap now requires the exact `iss` callback parameter when this
+pinned discovery contract says the provider supports it. Existing pending
+transactions created under a different requirement are rejected and cleared
+rather than silently downgraded.
+
+The discovery test suite uses synthetic metadata and reserved
+`.synthetic.invalid` hosts only. A future native integration must retrieve
+the well-known document from the statically configured issuer over a reviewed
+HTTPS transport, validate it before using any advertised endpoint, and keep
+DNS/IP egress restrictions in force. This module is a metadata validator,
+not an OIDC SDK, discovery fetcher, network allowlist enforcement point, or
+production issuer configuration.
+
 ## Native adapter example
 
 The following shows the boundary only. The names are placeholders, not
