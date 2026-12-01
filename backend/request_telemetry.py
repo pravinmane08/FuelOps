@@ -19,6 +19,8 @@ def route_template(path):
     if not isinstance(path, str) or len(path) > 1024:
         return "unmatched"
     parts = path.strip("/").split("/")
+    if parts == ["v1", "operations", "metrics"]:
+        return "operations.metrics"
     if parts == ["v1", "reconciliation", "alerts", "review"]:
         return "reconciliation.alert_review"
     if parts == ["v1", "reconciliation", "alerts", "dead-letters"]:
