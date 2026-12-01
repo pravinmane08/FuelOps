@@ -79,16 +79,16 @@ def _payload(entry):
 class ReconciliationAlertTransport:
     """Send routed alert evidence through an injected idempotent provider.
 
-    The route sink first persists the fixed route fact. The injected transport
-    then receives an opaque configured destination handle, stable idempotency
-    key, allowlisted payload and remaining timeout. It must return exactly
-    "accepted" for a new acceptance or "duplicate" when that same key was
-    already accepted. Failures must raise or return any other value.
+    The route sink first persists the fixed route fact. Each provider attempt
+    receives an opaque configured destination handle, stable idempotency key,
+    allowlisted payload and remaining timeout. It must return exactly
+    "accepted" or "duplicate", or raise RetryableAlertTransportError only
+    when a failure is known to be transient. Unknown failures are not retried.
 
     This adapter is synchronous and cannot forcibly interrupt a misbehaving
     provider callable. The provider implementation must enforce timeout and
-    idempotency. A timeout after remote acceptance leaves the outbox pending;
-    a later explicit run safely retries with the same key.
+    idempotency. Bounded retries reuse the same key; a timeout after remote
+    acceptance leaves the outbox pending for a later explicit run.
     """
 
     def __init__(self, route_sink, transport, destinations, *, timeout=2.0,
@@ -124,7 +124,7 @@ class ReconciliationAlertTransport:
         self.sleep = sleep
 
     def deliver(self, entry, *, deadline):
-        """Persist route, call provider once, and return new/duplicate status."""
+        """Persist route, retry classified transient failures, and return status."""
         entry_key(entry)
         route = ROUTES[entry["outcome"]]
         destination = self.destinations[route]

@@ -153,7 +153,10 @@ class ReconciliationAlertTransportTests(unittest.TestCase):
     def test_transport_failure_is_generic_and_consumer_does_not_acknowledge(self):
         outbox = Outbox()
 
+        calls = []
+
         def unavailable(**_kwargs):
+            calls.append(True)
             raise RuntimeError("secret endpoint and bearer token")
 
         sink = ReconciliationAlertTransport(RouteSink(), unavailable, DESTINATIONS)
@@ -162,6 +165,7 @@ class ReconciliationAlertTransportTests(unittest.TestCase):
             consumer.run_once(deadline=RequestDeadline(5))
         self.assertEqual(raised.exception.code, "alert_transport_unavailable")
         self.assertNotIn("bearer", str(raised.exception))
+        self.assertEqual(calls, [True])
         self.assertEqual(outbox.acks, [])
 
     def test_unconfirmed_response_does_not_acknowledge(self):
