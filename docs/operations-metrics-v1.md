@@ -156,3 +156,80 @@ Production adoption still requires reviewed host composition, TLS/private
 scrape topology, reconciliation aggregation design, alert thresholds/routing,
 retention, access controls, privacy/security review, operational runbooks and
 device/service UAT.
+
+
+## Opt-in service-host lifecycle composition
+
+The missing host ownership boundary now has a reusable synthetic composition
+in \`backend/postgres/operations_metrics_host.py\`:
+\`OperationsMetricsHost\`.
+
+The host receives two already-constructed bounded pools:
+
+- \`observed_pool\` is the application pool whose gauges and counters are
+  published. It is never used for metrics writes or scrapes.
+- \`metrics_pool\` is a separate bounded pool used for publisher writes,
+  migration preflight, and authenticated aggregate reads.
+
+Construction is inert. It creates the publisher and authenticated WSGI
+application but does not start a thread, open a database connection, or bind a
+network listener. The caller explicitly invokes \`start()\` after the database
+is provisioned. Startup obtains one metrics-pool lease, runs the read-only
+checksum/schema migration preflight inside a transaction, and starts the
+publisher only when every repository migration is current. Pending migrations,
+checksum drift, schema mismatch and database errors fail closed with a
+generic startup error.
+
+The WSGI callable exposes the existing authenticated metrics gateway. Its
+aggregate callback runs only after token verification and exact configured
+global-supervisor authorization. The callback takes one bounded lease from
+\`metrics_pool\`, aggregates fresh worker snapshots using the same configured
+freshness window as the publisher, and returns the connection transaction-idle
+to the pool.
+
+The host owns both supplied pools and enforces this shutdown order:
+
+1. Stop the publisher and wait for its in-flight publish and retirement.
+2. Reject new aggregate reads and wait for existing scrape reads to drain.
+3. Close the observed application pool.
+4. Close the separate metrics pool.
+
+If the publisher is still running or a scrape has not drained before the
+bounded timeout, \`close()\` returns false and leaves both pools open. Call
+\`close()\` again after the in-flight work settles. If retirement failed but
+the publisher stopped, the host can safely close both pools; PostgreSQL's
+freshness expiry is the bounded cleanup fallback, and \`close()\` still returns
+false to report the failed retirement. \`status_snapshot()\` exposes lifecycle
+counts only and no worker UUID, database detail or exception text.
+
+Example composition (the pools, verifier and telemetry sink remain trusted
+injected dependencies):
+
+    host = OperationsMetricsHost(
+        observed_pool=application_pool,
+        metrics_pool=metrics_pool,
+        reconciliation_monitor=monitor,
+        verifier=verified_token_verifier,
+        issuer=trusted_issuer,
+        audience=trusted_audience,
+        emit=telemetry_sink,
+        expected_schema="fuelops",
+        reader_tenant="synthetic-ops",
+        reader_actor="metrics-reviewer",
+    )
+    host.start()
+    try:
+        serve_with_separately_reviewed_wsgi_server(host)
+    finally:
+        if not host.close(timeout_seconds=5):
+            # Keep both pools alive while status_snapshot() reports an
+            # active publisher or scrape; retry close after it has settled.
+            pass
+
+This module is a WSGI lifecycle composition, not a web server. It does not
+bind a socket, configure TLS, select a public scrape target, create a real
+identity provider, or change production service startup. A separately reviewed
+server must enforce private-network/TLS policy before exposing the callable.
+All tests use fake pools, synthetic identities and synthetic migration plans;
+PostgreSQL aggregation/publisher behavior remains covered by the disposable
+PostgreSQL integration suite.
