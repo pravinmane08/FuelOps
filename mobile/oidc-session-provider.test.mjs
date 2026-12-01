@@ -163,3 +163,28 @@ test("rejects malformed SDK sessions and unsafe refresh windows", async () => {
   await assert.rejects(provider(), /oidc_session_unavailable/);
   provider.dispose();
 });
+
+test("refresh outage applies a bounded retry cooldown without stale-token fallback", async () => {
+  let clock = now;
+  let refreshCalls = 0;
+  const provider = createOidcAccessTokenProvider({
+    getSession: async () => ({
+      ...expired,
+      expiresAtMs: clock + 1_000,
+    }),
+    refreshSession: async () => {
+      refreshCalls++;
+      throw new Error("synthetic-issuer-outage-detail");
+    },
+    now: () => clock,
+    refreshCooldownMs: 5_000,
+  });
+
+  await assert.rejects(provider(), /oidc_session_unavailable/);
+  await assert.rejects(provider(), /oidc_session_unavailable/);
+  assert.equal(refreshCalls, 1, "repeated GETs do not hammer an unavailable issuer");
+  clock += 5_000;
+  await assert.rejects(provider(), /oidc_session_unavailable/);
+  assert.equal(refreshCalls, 2, "refresh can retry after the bounded cooldown");
+  provider.dispose();
+});
