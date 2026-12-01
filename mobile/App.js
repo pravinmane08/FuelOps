@@ -12,7 +12,10 @@ import { fixture } from "../web/synthetic-data.mjs";
 import { formatLitres, formatRupees } from "../web/model.mjs";
 import { initialSelection, selectProduct, selectShift, selectStation, viewFor } from "./selection.mjs";
 import { DashboardReadError } from "./dashboard-read-client.mjs";
-import { getMobileDashboardClient } from "./dashboard-runtime.mjs";
+import {
+  getMobileDashboardClient,
+  subscribeMobileDashboard,
+} from "./dashboard-runtime.mjs";
 
 function Choices({ title, items, selected, onSelect }) {
   return (
@@ -91,10 +94,15 @@ export default function App() {
   const [apiData, setApiData] = useState(() => emptyApiState());
   const [apiShiftId, setApiShiftId] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [runtimeRevision, setRuntimeRevision] = useState(0);
   const requestGeneration = useRef(0);
   const view = useMemo(() => {
     try { return viewFor(fixture, selection); } catch { return null; }
   }, [selection]);
+
+  useEffect(() => subscribeMobileDashboard(() => {
+    setRuntimeRevision((current) => current + 1);
+  }), []);
 
   useEffect(() => {
     if (mode !== "api" || !selection) return undefined;
@@ -139,7 +147,7 @@ export default function App() {
       controller.abort();
       if (requestGeneration.current === generation) requestGeneration.current++;
     };
-  }, [mode, selection && selection.station, selection && selection.product, reloadKey]);
+  }, [mode, selection && selection.station, selection && selection.product, reloadKey, runtimeRevision]);
 
   async function loadMore(kind) {
     const client = getMobileDashboardClient();
@@ -163,7 +171,7 @@ export default function App() {
         pageError: null,
       }));
     } catch (error) {
-      if (requestGeneration.current !== generation) return;
+      if (requestGeneration.current !== generation || error.name === "AbortError") return;
       setApiData((current) => ({
         ...current,
         loadingMore: null,

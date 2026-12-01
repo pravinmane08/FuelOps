@@ -7,6 +7,7 @@ import {
 import {
   configureMobileDashboard,
   getMobileDashboardClient,
+  subscribeMobileDashboard,
 } from "./dashboard-runtime.mjs";
 
 function response(body, status = 200, type = "application/json") {
@@ -166,10 +167,77 @@ test("runtime installs and disposes an injected native provider without persisti
   assert.equal(getMobileDashboardClient(), null);
 });
 
+
+test("native session cancellation interrupts a provider that ignores AbortSignal", async () => {
+  let resolveToken;
+  let fetchCalls = 0;
+  const controller = new AbortController();
+  const client = createMobileDashboardReadClient(clientOptions(
+    async () => { fetchCalls++; return response({ ...scope, balance_litres: "10.000" }); },
+    () => new Promise((resolve) => { resolveToken = resolve; }),
+  ));
+  const pending = client.readBalance("station-1", "diesel", controller.signal);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof resolveToken, "function");
+  controller.abort();
+  await assert.rejects(pending, (error) => error.name === "AbortError");
+  resolveToken("synthetic-access-token-late");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fetchCalls, 0);
+});
+
+test("disposing a native session aborts in-flight reads and revokes stale clients", async () => {
+  let requestSignal;
+  let fetchCalls = 0;
+  const dispose = configureMobileDashboard(clientOptions((_url, options) => {
+    fetchCalls++;
+    requestSignal = options.signal;
+    return new Promise((_resolve, reject) => {
+      const abort = () => {
+        const error = new Error("aborted");
+        error.name = "AbortError";
+        reject(error);
+      };
+      if (options.signal.aborted) abort();
+      else options.signal.addEventListener("abort", abort, { once: true });
+    });
+  }));
+  const client = getMobileDashboardClient();
+  const pending = client.readBalance("station-1", "diesel");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fetchCalls, 1);
+  dispose();
+  assert.equal(requestSignal.aborted, true);
+  await assert.rejects(pending, (error) => error.name === "AbortError");
+  assert.equal(getMobileDashboardClient(), null);
+  await assert.rejects(client.readBalance("station-1", "diesel"),
+    (error) => error.name === "AbortError");
+  assert.equal(fetchCalls, 1);
+});
+
+test("replacing a native session revokes the old client and notifies subscribers", () => {
+  const observed = [];
+  const unsubscribe = subscribeMobileDashboard(() => observed.push(getMobileDashboardClient()));
+  const disposeFirst = configureMobileDashboard(clientOptions(async () => response({})));
+  const firstClient = getMobileDashboardClient();
+  const disposeSecond = configureMobileDashboard(clientOptions(async () => response({})));
+  const secondClient = getMobileDashboardClient();
+  assert.notEqual(firstClient, secondClient);
+  assert.equal(observed.length, 2);
+  disposeFirst();
+  assert.equal(getMobileDashboardClient(), secondClient);
+  disposeSecond();
+  assert.equal(getMobileDashboardClient(), null);
+  assert.equal(observed.length, 3);
+  unsubscribe();
+});
+
 test("Expo screen exposes opt-in API loading, empty, auth, error and cursor states", async () => {
   const { readFile } = await import("node:fs/promises");
   const app = await readFile(new URL("./App.js", import.meta.url), "utf8");
   assert.match(app, /getMobileDashboardClient/);
+  assert.match(app, /subscribeMobileDashboard/);
+  assert.match(app, /runtimeRevision/);
   assert.match(app, /Loading dashboard data/);
   assert.match(app, /No movements returned/);
   assert.match(app, /No shifts returned/);

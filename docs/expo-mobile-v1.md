@@ -59,11 +59,16 @@ in a URL, and never logs it. It sends the token only in the Authorization
 header over HTTPS. Missing or invalid sessions fail as a generic 401.
 
 The runtime stores only the configured client and provider callback in
-memory. Call the returned disposer when the authenticated app session ends.
-Do not put access tokens in Expo public environment variables, app config,
-logs, URLs or AsyncStorage. The API remains unconfigured in the sample app
-until a trusted native provider is injected; the offline viewer continues to
-work without it.
+memory. Replacing a registration or calling its disposer revokes that client,
+aborts all outstanding reads and notifies subscribed screens. The Expo screen
+then clears API facts and returns to its unconfigured state; a late response
+from the ended session cannot repopulate the UI. The read client also races
+token acquisition against cancellation, so a provider that resolves late
+cannot trigger a request after sign-out. Call the returned disposer when the
+authenticated app session ends. Do not put access tokens in Expo public
+environment variables, app config, logs, URLs or AsyncStorage. The API remains
+unconfigured in the sample app until a trusted native provider is injected;
+the offline viewer continues to work without it.
 
 ## Run locally
 
@@ -93,8 +98,9 @@ The mobile contract tests use Node's built-in runner and injected synthetic
 responses; they do not install Expo or launch a simulator in CI. They cover
 scope transitions, access-token provider invocation, HTTPS enforcement,
 generic auth failures, tenant isolation, cursor validation, runtime disposal,
-and the offline/API screen contract. GitHub CI runs backend, PostgreSQL, web,
-mobile and browser jobs separately.
+and the offline/API screen contract, including session replacement, disposal,
+in-flight cancellation and stale-client revocation. GitHub CI runs backend,
+PostgreSQL, web, mobile and browser jobs separately.
 
 ## Remaining production work
 
