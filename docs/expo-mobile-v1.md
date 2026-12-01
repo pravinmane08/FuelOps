@@ -181,3 +181,17 @@ PostgreSQL, web, mobile and browser jobs separately.
 
 No production credentials, live station facts, production connection,
 merge or deployment are part of this reference.
+
+### Native platform bundle verification
+
+The `mobile-export` GitHub Actions job installs the pinned Expo SDK major
+and asks Metro/Expo to export separate Android and iOS JavaScript bundles
+into the runner's temporary directory. It checks that each export contains
+files. This catches platform-specific module resolution and bundling failures
+in the shared web fixture/model imports before a review is approved.
+
+This is a **bundle/export check only**. It does not compile signed APK/AAB or
+IPA artifacts, launch an emulator/simulator, verify native radio behavior,
+or replace physical-device/accessibility UAT. The workflow uses no EAS
+credentials, signing keys, production API origin or live data. Export output
+is temporary and is not published as an artifact or deployed.
