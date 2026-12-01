@@ -12,6 +12,9 @@ from postgres.private_metrics_server import PrivateMetricsTLSServer, _bind_host
 
 
 def wsgi_app(environ, start_response):
+    if environ.get("HTTP_AUTHORIZATION") != "Bearer synthetic-metrics-token":
+        start_response("401 Unauthorized", [("Content-Type", "application/json")])
+        return [b'{"error":"authentication_required"}']
     start_response("200 OK", [("Content-Type", "text/plain")])
     return [b"synthetic-metrics\n"]
 
@@ -109,7 +112,7 @@ class PrivateMetricsTLSServerTests(unittest.TestCase):
         self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
         self.assertEqual(context.minimum_version, ssl.TLSVersion.TLSv1_2)
 
-    def test_mutual_tls_client_and_existing_wsgi_auth_boundary(self):
+    def test_mtls_does_not_replace_wsgi_bearer_gate(self):
         server = self.make_server().start()
         self.addCleanup(lambda: server.close(timeout_seconds=2))
         port = server.bound_port
@@ -118,15 +121,27 @@ class PrivateMetricsTLSServerTests(unittest.TestCase):
 
         client_context = ssl.create_default_context(cafile=str(self.ca))
         client_context.load_cert_chain(str(self.client_cert), str(self.client_key))
-        connection = http.client.HTTPSConnection(
+        unauthenticated = http.client.HTTPSConnection(
             "127.0.0.1", port, context=client_context, timeout=2,
         )
-        connection.request("GET", "/v1/operations/metrics")
-        response = connection.getresponse()
+        unauthenticated.request("GET", "/v1/operations/metrics")
+        denied = unauthenticated.getresponse()
+        self.assertEqual(denied.status, 401)
+        self.assertEqual(denied.read(), b'{"error":"authentication_required"}')
+        unauthenticated.close()
+
+        authenticated = http.client.HTTPSConnection(
+            "127.0.0.1", port, context=client_context, timeout=2,
+        )
+        authenticated.request(
+            "GET", "/v1/operations/metrics",
+            headers={"Authorization": "Bearer synthetic-metrics-token"},
+        )
+        response = authenticated.getresponse()
         self.assertEqual(response.status, 200)
         self.assertEqual(response.read(), b"synthetic-metrics\n")
         self.assertEqual(response.getheader("Server"), "FuelOpsMetrics")
-        connection.close()
+        authenticated.close()
 
     def test_client_certificate_is_mandatory(self):
         server = self.make_server().start()
