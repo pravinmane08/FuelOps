@@ -2,7 +2,7 @@
 
 The URI and hostname allowlist are deployment configuration, never token
 input. The default transport uses certificate- and hostname-verified TLS,
-does not follow redirects, and bounds response time and size. Tests inject a
+does not follow redirects, and bounds socket-operation timeouts and response size. Tests inject a
 fake connection; this module is never pointed at a live identity provider.
 """
 import http.client
@@ -132,6 +132,7 @@ class HttpsJwksSource:
                 "Accept": "application/jwk-set+json, application/json",
                 "Accept-Encoding": "identity",
                 "Cache-Control": "no-cache",
+                "Connection": "close",
                 "User-Agent": "FuelOps-synthetic-jwks/1.0",
             })
             response = connection.getresponse()
