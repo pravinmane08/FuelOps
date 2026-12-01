@@ -154,8 +154,9 @@ class ReconciliationAlertTransport:
                 if exc.retry_after_seconds is not None:
                     delay = max(delay, exc.retry_after_seconds)
                 if delay > self.max_retry_delay_seconds:
-                    # Do not violate a provider rate limit to fit our budget.
-                    raise ApiError(503, "alert_transport_unavailable") from None
+                    # The durable queue cannot safely preserve an unknown
+                    # provider Retry-After beyond this adapter's cap.
+                    raise ApiError(503, "alert_rate_limited") from None
                 if delay >= deadline.remaining():
                     raise ApiError(503, "alert_transport_unavailable") from None
                 try:
