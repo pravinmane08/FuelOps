@@ -1,12 +1,12 @@
-# Expo mobile v1 — synthetic offline reference
+# Expo mobile v1 — synthetic offline and authenticated API reference
 
-This is the first focused Mobile / Expo workstream. It is a read-only native
-viewer for the same synthetic stock and shift facts as the
-[web dashboard](web-dashboard-v1.md). It is not an authenticated API client,
-a production mobile app, a deployment or a substitute for server-side scope
-enforcement.
+The Expo viewer remains offline and fixture-backed by default. Its optional
+Authenticated API preview is a read-only integration slice for the existing
+station-scoped dashboard endpoints. It is not a production mobile app, a
+production identity provider, a deployment or a substitute for server-side
+tenant/station authorization.
 
-## What it demonstrates
+## Offline mode
 
 - Station, product and shift selection with accessible radio controls and
   dependent selection reset on station/product changes.
@@ -16,8 +16,54 @@ enforcement.
 - The same validated integer milli-litre/paise projection and synthetic
   fixture as the web viewer. Station B deliberately reuses IDs from station A.
 - Fail-closed fixture validation and an unavailable state that displays no
-  facts when validation fails. No network requests, tokens, storage, commands
-  or production data are used by the viewer.
+  facts when validation fails. Offline mode makes no network requests.
+
+## Authenticated API preview
+
+The optional API mode uses mobile/dashboard-read-client.mjs and the shared
+response validators in web/dashboard-read-client.mjs. It performs only:
+
+- GET /v1/stations/{station}/stock/{product}
+- GET /v1/stations/{station}/movements?product=...&after=...&limit=...
+- GET /v1/stations/{station}/shifts?product=...&after=...&limit=...
+
+The initial balance, movement and shift reads run together. Movement and shift
+pages use the server-returned keyset cursor with a maximum page size of 100
+(the screen requests 25). The native screen includes loading, empty, 401,
+403, unavailable, retry and per-list load-more states. A failed later page
+keeps already loaded facts visible. The shared validators enforce tenant
+consistency, station/product scope, ordered fact IDs, shift lifecycle shape
+and cursor progression. The client exposes no write methods and requires
+HTTPS.
+
+### Native authentication injection
+
+The app does not ship an identity SDK, issuer, client secret or session
+persistence. A native authentication bootstrap must configure the runtime
+before rendering the app:
+
+    import { configureMobileDashboard } from "./dashboard-runtime.mjs";
+
+    const disposeDashboard = configureMobileDashboard({
+      origin: "https://fuelops.synthetic.invalid",
+      getAccessToken: ({ signal }) =>
+        nativeAuthProvider.getFreshAccessToken({ signal }),
+    });
+
+The URL above is a reserved synthetic example, not a real service. The
+nativeAuthProvider name represents an independently configured native OIDC
+or session SDK; it is not included in this repository. Its callback must
+return a fresh short-lived access-token string or throw. The client calls it
+for every GET, never caches or persists the returned token, never places it
+in a URL, and never logs it. It sends the token only in the Authorization
+header over HTTPS. Missing or invalid sessions fail as a generic 401.
+
+The runtime stores only the configured client and provider callback in
+memory. Call the returned disposer when the authenticated app session ends.
+Do not put access tokens in Expo public environment variables, app config,
+logs, URLs or AsyncStorage. The API remains unconfigured in the sample app
+until a trusted native provider is injected; the offline viewer continues to
+work without it.
 
 ## Run locally
 
@@ -30,10 +76,10 @@ root:
 
 The start script uses Expo offline mode. Install dependencies before going
 offline; use the local simulator or an already configured Expo development
-environment. Do not connect production credentials or station data. Metro
-watches the sibling `web` directory so the mobile app imports the exact shared
-fixture and projection; run Expo from `mobile`, not the repository root.
-This is a local preview only, not a deployment or an app-store build.
+environment. Metro watches the sibling web directory so the mobile app imports
+the exact shared fixture and projection; run Expo from mobile, not the
+repository root. This is a local preview only, not a deployment or an
+app-store build.
 
 ## Test
 
@@ -43,13 +89,23 @@ From the repository root:
     node --test web/*.test.mjs
     python -m unittest discover -s backend -p 'test_*.py' -v
 
-The mobile contract tests use Node's built-in runner and do not install Expo
-or launch a simulator in CI. They cover scope transitions, cross-station ID
-reuse, invalid facts, the Expo/Metro configuration and the offline accessible
-UI contract. GitHub CI runs backend, web and mobile jobs separately.
+The mobile contract tests use Node's built-in runner and injected synthetic
+responses; they do not install Expo or launch a simulator in CI. They cover
+scope transitions, access-token provider invocation, HTTPS enforcement,
+generic auth failures, tenant isolation, cursor validation, runtime disposal,
+and the offline/API screen contract. GitHub CI runs backend, PostgreSQL, web,
+mobile and browser jobs separately.
 
-Production integration remains outstanding: authenticated read APIs,
-server-side tenant/station enforcement, loading/empty/error states against
-live data, pagination, native build and device/accessibility/UAT testing,
-security review, operational logging and deployment configuration. No native
-build or device execution is claimed by these contract tests.
+## Remaining production work
+
+- Trusted native OIDC/session SDK, issuer configuration, key rotation and
+  short-lived token refresh/outage policy.
+- Production API origin, secure device/session lifecycle and certificate
+  policy review.
+- Native simulator/device builds, offline/online transition testing,
+  accessibility and full device UAT.
+- Operational monitoring, privacy/security and accounting review.
+- Separately approved production rollout and backup/restore procedures.
+
+No production credentials, live station facts, production connection,
+merge or deployment are part of this reference.
