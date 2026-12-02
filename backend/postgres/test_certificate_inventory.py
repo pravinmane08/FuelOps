@@ -255,6 +255,31 @@ class PostgresCertificateInventoryTests(unittest.TestCase):
         self.assertNotIn("lease_token", rows[0])
         self.assertNotIn("certificate", repr(rows[0]))
 
+    def test_active_inventory_limit_is_enforced_across_tombstones(self):
+        bounded = SyntheticCertificateMonitorInventory(self.scope, max_monitors=1)
+        bounded.register(
+            "synthetic-first", "server_tls", deadline=self.deadline(),
+        )
+        with self.assertRaisesRegex(ValueError, "certificate_inventory_active_limit"):
+            bounded.register(
+                "synthetic-second", "server_tls", deadline=self.deadline(),
+            )
+        bounded.set_enabled(
+            "synthetic-first", False, deadline=self.deadline(),
+        )
+        bounded.register(
+            "synthetic-second", "client_ca_bundle", deadline=self.deadline(),
+        )
+        with self.assertRaisesRegex(ValueError, "certificate_inventory_active_limit"):
+            bounded.set_enabled(
+                "synthetic-first", True, deadline=self.deadline(),
+            )
+        rows = bounded.list_inventory(
+            deadline=self.deadline(), include_disabled=True,
+        )
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(sum(row["enabled"] for row in rows), 1)
+
     def test_inventory_and_audit_are_not_deletable_or_rewritable(self):
         self.register()
         with self.assertRaises(psycopg.Error):

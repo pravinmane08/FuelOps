@@ -138,6 +138,13 @@ _LIST_SQL = """
      LIMIT %s
 """
 
+_LOCK_INVENTORY_SQL = (
+    "LOCK TABLE fuelops_certificate_monitor_inventory IN SHARE ROW EXCLUSIVE MODE"
+)
+_COUNT_ACTIVE_SQL = (
+    "SELECT count(*) FROM fuelops_certificate_monitor_inventory WHERE enabled"
+)
+
 _INSERT_EVENT_SQL = """
     INSERT INTO fuelops_certificate_monitor_inventory_event
         (monitor_id, action, config_revision, claim_generation, retention_days)
@@ -228,21 +235,28 @@ class SyntheticCertificateMonitorInventory:
         _valid_deadline(deadline)
         with self.connection_scope(deadline=deadline) as connection:
             def write():
-                row = connection.execute(
-                    _REGISTER_SQL,
-                    (monitor_id, inspection_kind, interval_seconds, retention_days),
+                # Serialize registrations and re-enables so the active inventory
+                # cap is global across concurrent host instances.
+                connection.execute(_LOCK_INVENTORY_SQL)
+                existing = connection.execute(
+                    _SELECT_ONE_SQL + " FOR UPDATE", (monitor_id,),
                 ).fetchone()
-                if row is None:
-                    existing = connection.execute(
-                        _SELECT_ONE_SQL, (monitor_id,),
-                    ).fetchone()
-                    if existing is None:
-                        raise ValueError("certificate_inventory_register_result_invalid")
+                if existing is not None:
                     if (existing[1], existing[2], existing[3], existing[4]) == (
                         inspection_kind, interval_seconds, retention_days, True,
                     ):
                         return _snapshot(existing, "unchanged")
                     raise ValueError("certificate_inventory_monitor_conflict")
+                count_row = connection.execute(_COUNT_ACTIVE_SQL).fetchone()
+                if (not count_row or type(count_row[0]) is not int
+                        or count_row[0] >= self.max_monitors):
+                    raise ValueError("certificate_inventory_active_limit")
+                row = connection.execute(
+                    _REGISTER_SQL,
+                    (monitor_id, inspection_kind, interval_seconds, retention_days),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("certificate_inventory_register_result_invalid")
                 _record_event(connection, row, "registered")
                 return _snapshot(row, "registered")
             return run_command_transaction(connection, write, deadline=deadline)
@@ -286,6 +300,7 @@ class SyntheticCertificateMonitorInventory:
         _valid_deadline(deadline)
         with self.connection_scope(deadline=deadline) as connection:
             def write():
+                connection.execute(_LOCK_INVENTORY_SQL)
                 current = connection.execute(
                     _SELECT_ONE_SQL + " FOR UPDATE", (monitor_id,),
                 ).fetchone()
@@ -293,6 +308,11 @@ class SyntheticCertificateMonitorInventory:
                     return {"event": _EVENT, "status": "not_found"}
                 if current[4] is enabled:
                     return _snapshot(current, "unchanged")
+                if enabled:
+                    count_row = connection.execute(_COUNT_ACTIVE_SQL).fetchone()
+                    if (not count_row or type(count_row[0]) is not int
+                            or count_row[0] >= self.max_monitors):
+                        raise ValueError("certificate_inventory_active_limit")
                 row = connection.execute(
                     _SET_ENABLED_SQL, (enabled, enabled, enabled, monitor_id),
                 ).fetchone()
