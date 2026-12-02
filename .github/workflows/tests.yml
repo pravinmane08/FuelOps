@@ -14,6 +14,10 @@ jobs:
           python-version: '3.12'
       - name: Install synthetic identity verifier dependencies
         run: python -m pip install -r backend/requirements-identity.txt
+      - name: Run signed backup manifest integrity contracts
+        env:
+          PYTHONPATH: backend
+        run: python -m unittest postgres.test_backup_integrity -v
       - name: Run backend tests
         run: python -m unittest discover -s backend -p 'test_*.py' -v
   postgres:
