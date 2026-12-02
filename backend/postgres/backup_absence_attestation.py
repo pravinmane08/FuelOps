@@ -39,9 +39,11 @@ class SyntheticArchiveAbsenceAttestor:
     trusted inventory operation remain external responsibilities.
     """
 
-    def __init__(self, trusted_public_keys, *, clock, max_age=timedelta(minutes=5)):
+    def __init__(self, trusted_public_keys, *, attestation_provider, clock, max_age=timedelta(minutes=5)):
         if type(trusted_public_keys) is not dict or not trusted_public_keys:
             raise ValueError("archive_absence_trust_set_required")
+        if not callable(attestation_provider):
+            raise ValueError("archive_absence_provider_required")
         if not callable(clock):
             raise ValueError("archive_absence_clock_required")
         if not isinstance(max_age, timedelta) or not timedelta(seconds=1) <= max_age <= timedelta(hours=1):
@@ -52,6 +54,7 @@ class SyntheticArchiveAbsenceAttestor:
                 raise ValueError("archive_absence_trusted_key_invalid")
             normalized[key_id] = key
         self._keys = normalized
+        self._provider = attestation_provider
         self._clock = clock
         self._max_age = max_age
         self._used_nonces = set()
@@ -61,7 +64,11 @@ class SyntheticArchiveAbsenceAttestor:
         required = {"backup_id", "key_id", "manifest_sha256", "artifact_sha256", "retained_until"}
         if type(reference) is not dict or set(reference) != required:
             raise ValueError("archive_absence_reference_invalid")
-        return self.authorize({"reference": reference, "attestation": None})
+        try:
+            signed = self._provider(dict(reference))
+        except Exception:
+            return {"authorized": False, "reason_code": "not_authorized"}
+        return self.authorize({"reference": reference, "attestation": signed})
 
     def authorize(self, envelope):
         if type(envelope) is not dict or set(envelope) != {"reference", "attestation"}:
