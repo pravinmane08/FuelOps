@@ -49,6 +49,10 @@ class AbsenceAttestationTests(unittest.TestCase):
         bad = dict(self.attestation, signature="A" * 86)
         self.assertFalse(self.make_authorizer(bad)(self.reference)["authorized"])
 
+    def test_noncanonical_base64_signature_denied(self):
+        bad = dict(self.attestation, signature=self.attestation["signature"] + "!")
+        self.assertFalse(self.make_authorizer(bad)(self.reference)["authorized"])
+
     def test_reference_digest_mismatch_denied(self):
         statement = dict(self.statement, artifact_sha256="c" * 64)
         bad = dict(self.attestation, statement=statement, signature=base64.urlsafe_b64encode(
