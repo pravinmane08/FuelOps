@@ -198,6 +198,8 @@ class SyntheticBackupSigningKeyCatalog:
                     _SELECT_KEY_SQL + " FOR UPDATE", (key_id,),
                 ).fetchone()
                 if existing is not None:
+                    if existing[3] == "revoked":
+                        raise BackupIntegrityError("backup_key_catalog_key_revoked")
                     if bytes(existing[1]) == raw and existing[2] == fingerprint:
                         return _key_snapshot(existing, "unchanged")
                     raise ValueError("backup_key_catalog_key_id_conflict")
@@ -243,11 +245,14 @@ class SyntheticBackupSigningKeyCatalog:
                     return _key_snapshot(target, "unchanged")
 
                 current = connection.execute(
-                    _SELECT_KEY_SQL.replace(
-                        "WHERE key_id = %s",
-                        "WHERE status = 'active'",
-                    ) + " FOR UPDATE",
-                    (),
+                    """
+                    SELECT key_id, public_key, fingerprint_sha256, status, revision,
+                           registered_at, activated_at, revoked_at,
+                           revocation_reason_code, updated_at
+                      FROM fuelops_backup_signing_key
+                     WHERE status = 'active'
+                     FOR UPDATE
+                    """
                 ).fetchone()
                 if current is not None:
                     demoted = connection.execute(
@@ -323,6 +328,8 @@ class SyntheticBackupSigningKeyCatalog:
                 active_ids.append(row[0])
         if len(active_ids) > 1:
             raise BackupIntegrityError("backup_key_catalog_multiple_active_keys")
+        if len(trusted) > self.max_keys:
+            raise BackupIntegrityError("backup_key_catalog_trust_capacity_exceeded")
         return (active_ids[0] if active_ids else None), trusted
 
     def verification_keys(self, *, deadline):
