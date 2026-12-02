@@ -297,6 +297,57 @@ class BackupArchiveStoreTests(unittest.TestCase):
         self.assertEqual(statuses.count("unchanged"), 7)
         self.assertEqual(len(self.store.inventory_snapshot()), 1)
 
+    def test_inflight_upload_reserves_capacity_and_serializes_staging(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        class BlockingStream:
+            def __init__(self, payload):
+                self.payload = payload
+                self.done = False
+
+            def read(self, _size):
+                if not self.done:
+                    entered.set()
+                    release.wait(timeout=2)
+                    self.done = True
+                    return self.payload
+                return b""
+
+        envelope = self.sign()
+        errors = []
+
+        def first_upload():
+            try:
+                self.store.put_archive(
+                    BlockingStream(PAYLOAD_ONE),
+                    envelope,
+                    retained_until=RETAINED_UNTIL,
+                    deadline=self.deadline,
+                )
+            except Exception as exc:
+                errors.append(exc)
+
+        worker = threading.Thread(target=first_upload)
+        worker.start()
+        self.assertTrue(entered.wait(timeout=2))
+        self.assertEqual(
+            self.store._reserved_bytes, self.store.max_artifact_bytes,
+        )
+        with self.assertRaisesRegex(ValueError, "staging_capacity_reached"):
+            self.store.put_archive(
+                io.BytesIO(PAYLOAD_TWO),
+                self.sign(PAYLOAD_TWO, BACKUP_TWO),
+                retained_until=RETAINED_UNTIL,
+                deadline=self.deadline,
+            )
+        release.set()
+        worker.join(timeout=2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(self.store._reserved_bytes, 0)
+        self.assertEqual(self.store._total_bytes, len(PAYLOAD_ONE))
+
     def test_invalid_id_and_missing_archive_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "id_invalid"):
             self.store.get_archive("../backup", deadline=self.deadline)
