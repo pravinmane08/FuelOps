@@ -286,6 +286,7 @@ def run_pitr_drill(*, enabled):
             print("pitr_stage=archive_state_read", flush=True)
             archive_state = _sql(source, _SOURCE_PORT, password, archive_query)
             print("pitr_stage=archive_state_received", flush=True)
+            print("pitr_archive_state=" + archive_state, flush=True)
             baseline_count, _ = _parse_archive_state(archive_state)
             print("pitr_stage=archive_state_parsed", flush=True)
 
