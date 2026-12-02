@@ -7,6 +7,7 @@ scheduler is configured here.
 """
 from hashlib import sha256
 import re
+import uuid
 
 from postgres.transaction_retry import run_command_transaction, run_read_transaction
 
@@ -72,6 +73,37 @@ ACK_EXISTS_SQL = """
         USING (monitor_id, sequence)
      WHERE o.monitor_id = %s AND o.sequence = %s
        AND o.idempotency_key = %s
+"""
+LEASE_COMPLETE_SQL = """
+    UPDATE fuelops_certificate_health_transition_retry_state AS s
+       SET completed_at = transaction_timestamp(),
+           lease_token = NULL,
+           lease_expires_at = NULL
+      FROM fuelops_certificate_health_transition_outbox AS o
+     WHERE o.monitor_id = s.monitor_id
+       AND o.sequence = s.sequence
+       AND o.monitor_id = %s
+       AND o.sequence = %s
+       AND o.idempotency_key = %s
+       AND s.generation = %s
+       AND s.lease_token = %s
+       AND s.lease_expires_at > transaction_timestamp()
+       AND s.completed_at IS NULL
+       AND s.dead_lettered_at IS NULL
+    RETURNING s.monitor_id, s.sequence
+"""
+LEASE_COMPLETE_EXISTS_SQL = """
+    SELECT 1
+      FROM fuelops_certificate_health_transition_outbox AS o
+      JOIN fuelops_certificate_health_transition_receipt AS r
+        USING (monitor_id, sequence)
+      JOIN fuelops_certificate_health_transition_retry_state AS s
+        USING (monitor_id, sequence)
+     WHERE o.monitor_id = %s
+       AND o.sequence = %s
+       AND o.idempotency_key = %s
+       AND s.generation = %s
+       AND s.completed_at IS NOT NULL
 """
 
 
@@ -254,14 +286,35 @@ class SyntheticCertificateHealthTransitionOutbox:
 
             return run_read_transaction(connection, read, deadline=deadline)
 
-    def acknowledge(self, entry, *, deadline):
-        """Append an idempotent receipt for one exact pending event."""
+    def acknowledge(self, entry, *, deadline, lease_token=None, generation=None):
+        """Append a receipt; when leased, complete the current generation atomically."""
         key = entry_key(entry)
+        if (lease_token is None) != (generation is None):
+            raise ValueError("certificate_health_lease_incomplete")
+        if lease_token is not None:
+            try:
+                canonical_token = str(uuid.UUID(lease_token))
+            except (ValueError, TypeError, AttributeError):
+                raise ValueError("certificate_health_lease_invalid") from None
+            if (canonical_token != lease_token or type(generation) is not int
+                    or not 1 <= generation <= 1_000_000):
+                raise ValueError("certificate_health_lease_invalid")
         if not callable(getattr(deadline, "remaining", None)):
             raise ValueError("certificate_health_deadline_required")
         deadline.remaining()
         with self.connection_scope(deadline=deadline) as connection:
             def write():
+                if lease_token is not None:
+                    completed = connection.execute(
+                        LEASE_COMPLETE_SQL, key + (generation, lease_token),
+                    ).fetchone()
+                    if completed is None:
+                        prior_completion = connection.execute(
+                            LEASE_COMPLETE_EXISTS_SQL, key + (generation,),
+                        ).fetchone()
+                        if prior_completion == (1,):
+                            return False
+                        raise ValueError("certificate_health_lease_lost")
                 row = connection.execute(ACK_SQL, key).fetchone()
                 if row is not None:
                     if row != (entry["monitor"], entry["sequence"]):

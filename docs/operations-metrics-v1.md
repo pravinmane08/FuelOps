@@ -692,3 +692,44 @@ This is a durable state/outbox boundary, not an external alerting guarantee.
 Consumers remain responsible for provider-side idempotency and retry; scheduler
 ownership, approved routing, retention, certificate inventory, provider
 integration, security review and operational UAT remain separate workstreams.
+
+
+## Durable certificate-health delivery leases and dead-letter recovery (opt-in)
+
+Migration 0016 adds a bounded delivery state machine for the certificate
+transition outbox. The new
+`backend/postgres/certificate_transition_delivery.py` module provides
+`SyntheticCertificateHealthRetryQueue` and
+`SyntheticCertificateHealthTransitionConsumer`.
+
+- Claims use PostgreSQL row locks with `SKIP LOCKED`, a random lease token,
+  generation number and a 5–600 second lease. The worker must present the
+  exact token and generation when acknowledging; receipt insertion and
+  completion of the lease occur in one transaction.
+- Batch sizes are bounded to 1–100. Attempts are bounded to 1–5 (five by
+  default). Classified transient failures use capped exponential backoff;
+  unknown, malformed and unconfirmed outcomes fail closed to an immutable
+  dead-letter event. An expired final lease is also dead-lettered.
+- The stable transition idempotency key is unchanged across attempts and
+  requeues. Delivery remains at-least-once: a sink must deduplicate that key.
+  A successful external side effect followed by a lost acknowledgement may
+  therefore be retried, but cannot create a new logical transition.
+- Dead-letter recovery requires an injected authorization callback to return
+  the verified reviewer tenant/actor pair and one fixed reason code.
+  Requeue increments the delivery generation, resets only retry state and
+  appends an immutable audit event. Dead-letter and requeue history are not
+  deleted or rewritten.
+- Retry state stores only opaque monitor/sequence references, bounded attempt
+  metadata, fixed failure codes and lease timestamps. It stores no certificate
+  identities, PEM, private keys, provider bodies, response text or credentials.
+- The consumer is a one-shot worker contract. It starts no thread or scheduler,
+  configures no provider, and opens no network connection. The host owns worker
+  cadence, provider selection, provider-side idempotency, alert routing,
+  retention and operational review.
+
+Synthetic PostgreSQL tests use disposable schemas, fake sinks and opaque
+monitor handles. They cover concurrent claims, lease-bound acknowledgement,
+transient backoff, exhaustion, worker-lease expiry, dead-letter requeue
+authorization, append-only audit facts and confirmation-before-receipt.
+No production certificate, credential, provider endpoint, live station data,
+merge or deployment is used.
