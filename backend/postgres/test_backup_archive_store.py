@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import base64
 import hashlib
 import io
 import os
@@ -156,7 +157,7 @@ class BackupArchiveStoreTests(unittest.TestCase):
 
     def test_invalid_signature_never_creates_object_or_catalog_reference(self):
         envelope = self.sign()
-        envelope["signature"] = "A" * 88
+        envelope["signature"] = base64.b64encode(b"\\x00" * 64).decode("ascii")
         with self.assertRaises(BackupIntegrityError):
             self.put(envelope=envelope)
         self.assertFalse(self.store.has_archive(BACKUP_ONE))
