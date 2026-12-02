@@ -558,3 +558,53 @@ identifier checks, signature and freshness failures, unsupported CRL scopes,
 duplicate and oversized bundles, and a direct-root path. No production
 certificates, credentials, live station data, network endpoint, merge or
 deployment are used.
+
+
+## Offline OCSP response verification (opt-in)
+
+`backend/postgres/ocsp_health.py` provides
+`inspect_client_certificate_ocsp_response()` for a separately
+managed mTLS certificate controller. It validates one caller-supplied DER OCSP
+response for the client leaf after building the leaf's complete offline
+client-authentication path with the existing PKIX verifier.
+
+- Binds the OCSP CertID to the exact leaf and its immediate issuer using the
+  serial number, issuer-name hash and issuer-key hash. SHA-1 is accepted only
+  for the CertID hash; response signatures require SHA-256/384/512 with RSA
+  PKCS#1 v1.5 or ECDSA, or Ed25519/Ed448. RSA-PSS response signatures are
+  deliberately rejected because the pinned OCSP API does not expose their
+  parameters.
+- Verifies the BasicOCSPResponse signature using either the immediate issuer
+  or one directly issued delegated responder certificate. A delegated
+  responder must be currently valid, non-CA, carry id-kp-OCSPSigning and
+  digitalSignature usage, satisfy the existing public-key strength policy,
+  match the responder ID and issuer key identifier, and have a valid issuer
+  signature.
+- Requires successful response status and a single matching response. It
+  rejects unknown critical response/single-response extensions, malformed
+  CertIDs, unsupported signature algorithms, missing nextUpdate, stale or
+  future producedAt/thisUpdate values, expired responses, validity windows
+  longer than the configured maximum age, and mismatched or unverifiable
+  OCSP nonces.
+- Defaults to a 24-hour maximum response age/validity window, a five-minute
+  clock-skew allowance and a five-minute remaining-validity warning. Each
+  bound is explicit and validated. The caller may pass expected_nonce from
+  the request context; a response containing a nonce without that context
+  fails closed.
+- Returns only a fixed status, chain length, UTC response timestamps and
+  seconds until nextUpdate. No certificate subject, serial, issuer,
+  fingerprint, response bytes, path, private key or parser diagnostics are
+  returned.
+
+This is an offline response verifier only. It does not contact an OCSP
+responder, discover responder URLs, fetch or refresh responses, start a
+scheduler, or gate the TLS listener. It validates the leaf response only;
+intermediate-certificate revocation remains covered by the existing
+full-chain CRL inspector. Revocation of a delegated OCSP responder certificate
+is not checked here and requires the separately reviewed certificate-status
+policy. A caller must obtain the response out of band, provide the exact
+request nonce context when one was used, and schedule/route health results
+through an approved controller. Synthetic tests generate temporary RSA
+root/intermediate/client/delegated-responder identities and signed responses;
+no network endpoint, production certificate, credential or live station data
+is used.
