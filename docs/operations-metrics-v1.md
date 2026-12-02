@@ -335,3 +335,48 @@ tests. It is not a hardened production HTTP server and must not be exposed
 directly to untrusted networks. Production adoption should use a separately
 reviewed server or proxy that preserves the same private bind, TLS and
 mandatory client-certificate policy, plus firewall restrictions.
+
+## Explicit TLS certificate health inspection (opt-in)
+
+`backend/postgres/certificate_health.py` provides the read-only
+`inspect_server_certificate()` function for a separately managed certificate
+controller. It checks the configured server certificate without reading the
+private key or changing the running TLS context.
+
+The inspector reports only a fixed status, UTC validity dates and seconds until
+expiry. Status values are:
+
+- `healthy`: currently valid, exact configured IPv4 address appears in the
+  Subject Alternative Name extension, serverAuth Extended Key Usage is present,
+  and remaining validity exceeds the configured warning window.
+- `expiring_soon`: the certificate is otherwise valid but its remaining
+  lifetime is at or below the configured warning window (seven days by default).
+- `expired`, `not_yet_valid`, `san_mismatch`, or
+  `server_auth_missing`: the certificate must not be treated as healthy.
+
+Common Name fallback is not accepted. The configured expected host must be an
+IPv4 literal, matching the private metrics server's bind policy. The warning
+window is bounded to 90 days. Inspection uses the OpenSSL command-line utility
+with an argument array (no shell), a bounded timeout, and generic sanitized
+errors; certificate paths, subjects, key material and OpenSSL diagnostics are
+never included in the returned snapshot.
+
+A separately reviewed controller may call the inspector on a bounded cadence,
+emit a low-cardinality status metric, and route warnings through the approved
+operations/security alert path. This module deliberately starts no thread,
+scheduler, watcher, listener or notification integration. It does not reload
+certificates automatically; the controller must explicitly coordinate an
+approved complete-bundle rotation and verify the new bundle after reload.
+
+This first inspection boundary checks the server leaf certificate's validity,
+IP SAN and serverAuth EKU only. It does not validate CRL/OCSP revocation,
+intermediate-chain policy, client-CA bundle expiry, key-strength policy,
+certificate issuance or monitoring-client inventory. Those checks remain
+separate certificate-management and security-review responsibilities. The
+private metrics server itself does not invoke this inspector automatically, so
+deployments must not assume that rotation/startup is gated by this status.
+
+The synthetic tests generate temporary RSA certificates for healthy, expiring,
+SAN-mismatch and client-only-EKU cases, and use an injected clock to exercise
+expired and not-yet-valid states. No real certificate, key, path, provider,
+production endpoint or monitoring target is committed.
