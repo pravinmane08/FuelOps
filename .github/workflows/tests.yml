@@ -22,6 +22,10 @@ jobs:
         env:
           PYTHONPATH: backend
         run: python -m unittest postgres.test_backup_keyring -v
+      - name: Run durable backup signing-key catalog contracts
+        env:
+          PYTHONPATH: backend
+        run: python -m unittest postgres.test_backup_key_catalog -v
       - name: Run backend tests
         run: python -m unittest discover -s backend -p 'test_*.py' -v
   postgres:
