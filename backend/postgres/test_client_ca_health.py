@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from postgres.certificate_health import (
@@ -144,6 +145,34 @@ class ClientCaHealthTests(unittest.TestCase):
         for options in cases:
             with self.subTest(options=options), self.assertRaises(ValueError):
                 inspect_client_ca_bundle(self.ca, **options)
+
+
+    def test_extension_tokens_must_match_exactly(self):
+        current = datetime.now(timezone.utc)
+        not_before = (current - timedelta(days=1)).strftime("%b %d %H:%M:%S %Y GMT")
+        not_after = (current + timedelta(days=30)).strftime("%b %d %H:%M:%S %Y GMT")
+        output = (
+            f"notBefore={not_before}\n"
+            f"notAfter={not_after}\n"
+            "X509v3 Basic Constraints: critical\n"
+            "    XCA:TRUE\n"
+            "X509v3 Key Usage: critical\n"
+            "    Certificate Sign Extended\n"
+        )
+        with patch(
+            "postgres.certificate_health.subprocess.run",
+            return_value=SimpleNamespace(returncode=0, stdout=output),
+        ):
+            snapshot = inspect_client_ca_bundle(self.ca, now=current)
+        self.assertEqual(snapshot.status, "ca_constraint_missing")
+
+        output = output.replace("XCA:TRUE", "CA:TRUE")
+        with patch(
+            "postgres.certificate_health.subprocess.run",
+            return_value=SimpleNamespace(returncode=0, stdout=output),
+        ):
+            snapshot = inspect_client_ca_bundle(self.ca, now=current)
+        self.assertEqual(snapshot.status, "key_cert_sign_missing")
 
 
 if __name__ == "__main__":

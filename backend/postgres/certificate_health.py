@@ -328,11 +328,14 @@ def inspect_client_ca_bundle(
         facts.append({
             "not_before": not_before,
             "not_after": not_after,
-            "is_ca": bool(re.search(r"(?<!\\w)CA:TRUE(?!\\w)", basic_constraints)),
-            "can_sign_certificates": bool(re.search(
-                r"(?<!\\w)(?:Certificate Sign|keyCertSign)(?!\\w)",
-                key_usage,
-            )),
+            "is_ca": any(
+                part.strip() == "CA:TRUE"
+                for part in basic_constraints.split(",")
+            ),
+            "can_sign_certificates": any(
+                part.strip() in ("Certificate Sign", "keyCertSign")
+                for part in key_usage.split(",")
+            ),
         })
 
     earliest_expiry = min(item["not_after"] for item in facts)
