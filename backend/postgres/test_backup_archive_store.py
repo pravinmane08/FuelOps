@@ -157,7 +157,7 @@ class BackupArchiveStoreTests(unittest.TestCase):
 
     def test_invalid_signature_never_creates_object_or_catalog_reference(self):
         envelope = self.sign()
-        envelope["signature"] = base64.b64encode(b"\\x00" * 64).decode("ascii")
+        envelope["signature"] = base64.b64encode(bytes(64)).decode("ascii")
         with self.assertRaises(BackupIntegrityError):
             self.put(envelope=envelope)
         self.assertFalse(self.store.has_archive(BACKUP_ONE))
