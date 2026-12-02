@@ -411,3 +411,56 @@ rotation. The caller must schedule inspection and route a low-cardinality
 status through the separately reviewed security/operations alert path. The
 synthetic tests use temporary CA/non-CA certificates and never contact a
 network endpoint or real identity provider.
+
+
+## Offline client-certificate CRL revocation inspection (opt-in)
+
+The module backend/postgres/certificate_health.py provides
+inspect_client_certificate_revocation() for a separately managed mTLS
+certificate controller. It performs a network-independent check against one
+supplied PEM certificate, one supplied PEM CRL and the configured client-CA
+PEM trust bundle.
+
+- Reads at most 64 KiB for the client certificate and 1 MiB each for the CRL
+  and trust bundle. The trust bundle retains the existing one-to-eight
+  certificate limit. Extra material, malformed PEM and oversized files fail
+  with one generic inspection error.
+- Requires the client certificate's direct issuer to appear exactly once in
+  the trust bundle. The issuer must be current, assert CA:TRUE, and permit
+  both keyCertSign and cRLSign.
+- Verifies the client certificate signature and CRL signature with that same
+  issuer. The CRL issuer name must match; the client certificate must be
+  current and explicitly carry the clientAuth EKU.
+- Requires a CRL nextUpdate, rejects future thisUpdate, expired CRLs,
+  delta CRLs, indirect CRLs and restricted CRL scopes that this implementation
+  does not interpret.
+- Checks the client certificate serial against the verified CRL. A listed
+  serial returns revoked; a current, correctly signed CRL that does not list
+  it can return good. A configurable five-minute default freshness warning
+  returns crl_expiring_soon before the CRL becomes stale.
+- The snapshot contains only a fixed status, CRL update timestamps and seconds
+  until CRL expiry. It never returns the client subject, issuer, serial,
+  fingerprint, PEM bytes, file paths, private keys or parser diagnostics.
+
+Other fixed statuses distinguish expired/not-yet-valid client certificates,
+missing clientAuth, unresolved or ambiguous issuers, CA/key-usage policy
+failures, signature failures, CRL issuer mismatch, stale/future CRLs and
+unsupported CRL forms. Malformed or unverifiable input fails closed.
+
+This is deliberately a direct-issuer CRL check, not full PKIX path building.
+The direct issuer must be present in the supplied trust bundle; intermediate
+chain construction, cross-signing, CRL distribution-point retrieval, delta
+CRL merging, indirect CRLs and OCSP are not implemented. No DNS, HTTP, LDAP or
+other network access is performed. A caller must obtain and distribute a
+fresh CRL out of band, schedule this explicit inspector, and route only its
+low-cardinality status through a separately reviewed alert path. The function
+does not start a scheduler, fetch revocation data, update trust, or gate the
+TLS listener automatically.
+
+The synthetic tests create temporary RSA CA/client identities and signed
+CRLs with the pinned cryptography dependency. They cover good/revoked
+certificates, CRL freshness and signature, certificate signature, issuer
+selection, clientAuth and CA key usage, unsupported delta/indirect CRLs,
+certificate validity and bounded malformed inputs. No production
+certificates, credentials, station data, network endpoint, merge or deployment
+are used.
