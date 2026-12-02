@@ -18,6 +18,10 @@ jobs:
         env:
           PYTHONPATH: backend
         run: python -m unittest postgres.test_backup_integrity -v
+      - name: Run synthetic backup signing-key rotation contracts
+        env:
+          PYTHONPATH: backend
+        run: python -m unittest postgres.test_backup_keyring -v
       - name: Run backend tests
         run: python -m unittest discover -s backend -p 'test_*.py' -v
   postgres:
