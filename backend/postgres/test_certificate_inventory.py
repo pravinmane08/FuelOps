@@ -253,7 +253,13 @@ class PostgresCertificateInventoryTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertFalse(rows[0]["enabled"])
         self.assertNotIn("lease_token", rows[0])
-        self.assertNotIn("certificate", repr(rows[0]))
+        self.assertEqual(set(rows[0]), {
+            "event", "status", "monitor_id", "inspection_kind",
+            "interval_seconds", "retention_days", "enabled",
+            "config_revision", "claim_generation", "next_due_at",
+            "last_started_at", "last_finished_at", "lease_active",
+            "registered_at", "updated_at", "disabled_at",
+        })
 
     def test_active_inventory_limit_is_enforced_across_tombstones(self):
         bounded = SyntheticCertificateMonitorInventory(self.scope, max_monitors=1)
