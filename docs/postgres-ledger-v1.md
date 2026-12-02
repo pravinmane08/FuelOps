@@ -266,3 +266,63 @@ bytes. They cover initial signing, single and repeated rotations, historical
 verification, duplicate/reused keys, bounded capacity, invalid trust stores,
 unknown keys and secret-free snapshots. No production key, KMS, archive,
 storage provider or live data is used.
+
+
+## Durable synthetic Ed25519 backup-signing key catalog and manifest references
+
+Migration 0018 and backend/postgres/backup_key_catalog.py add a durable,
+public-key-only catalog for the existing signed backup manifest contract.
+Private signing keys remain caller-owned and are never accepted, serialized or
+stored by the catalog.
+
+- register_public_key() records a caller-supplied Ed25519 public key as staged.
+  The catalog stores its 32-byte raw public key and SHA-256 fingerprint,
+  rejects a reused public key under another ID, and enforces a bounded
+  non-revoked catalog capacity (eight by default, sixteen maximum).
+- activate_key() serializes activation in PostgreSQL. The previous active key
+  becomes verify_only and the selected staged/verify_only key becomes active
+  in one transaction. A partial unique index guarantees at most one active
+  signer. Historical verify-only public keys remain available to verify
+  retained manifests.
+- load_keyring() composes the active caller-supplied private key with the
+  catalog's active and historical public keys, and rejects a private/public
+  mismatch. The database never supplies private key material.
+- record_verified_manifest() first verifies the Ed25519 envelope and streams
+  the actual archive bytes through the existing SHA-256 verifier. It then
+  records the opaque backup ID, canonical envelope digest, artifact digest,
+  signing-key ID and retention timestamp in the same transaction as an
+  append-only reference event. Exact replay is idempotent; conflicting reuse
+  of a backup ID is rejected.
+- release_manifest_reference() requires a caller-owned archive-inventory
+  authorization callback to attest the fixed archive_absent decision. The
+  reference row is retained and marked released; an immutable event preserves
+  the release fact. This module does not inspect or delete storage.
+- retire_key() refuses to revoke a verify-only key while any manifest
+  reference remains retained. Emergency revoke_compromised_key() requires a
+  separate explicit caller authorization and leaves all manifest references
+  intact for audit; revoking the active key does not silently select a
+  replacement.
+- Key status transitions and manifest-reference events are append-only.
+  Key identity/public bytes/fingerprint and reference identity/digests are
+  protected by database guards. Revoked keys are excluded from the verification
+  trust set and cannot be reactivated.
+
+Statuses are staged, active, verify_only and revoked. Normal rotation keeps
+the previous key verify-only until every retained manifest reference has an
+authorized archive-absence event. Key retirement is therefore driven by
+verified archive inventory, not by an elapsed timestamp alone.
+
+Synthetic PostgreSQL tests use disposable schemas, ephemeral Ed25519 keys,
+in-memory archive bytes and an injected archive-absence authorizer. They cover
+registration/idempotency, public-key reuse, capacity, atomic rotation,
+historical verification, actual archive-byte verification, reference replay
+and conflict, authorized release, retirement blocking, emergency compromise
+revocation, signer mismatch and append-only guards.
+
+This is a durable public trust/reference catalog, not private-key custody.
+It does not integrate a KMS/HSM, generate or zeroize private keys, encrypt
+archives, contact storage, prove archive deletion, enforce legal holds, or
+schedule backup work. The archive-inventory authorization callback and all
+private-key custody remain caller-owned and require separate production
+security review. No production key, archive, credential, storage provider,
+merge or deployment is used.
