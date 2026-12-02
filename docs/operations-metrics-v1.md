@@ -507,3 +507,52 @@ exercise direct and intermediate paths, untrusted/missing issuers, path-length
 and name constraints, clientAuth, CA/key-usage policy, expiry, weak RSA keys,
 duplicate bundles and configuration bounds. No production certificate,
 identity, private key, network endpoint or live station data is used.
+
+
+## Offline full-chain client-certificate CRL validation (opt-in)
+
+backend/postgres/certificate_health.py now provides
+inspect_client_certificate_chain_revocation(). It combines the existing
+offline PKIX client-authentication path builder and key-strength policy with
+CRL checks for every certificate below the configured trust anchor.
+
+- Accepts one client leaf, one-to-eight trust anchors, an optional one-to-eight
+  intermediate bundle, and a PEM bundle containing one-to-eight full CRLs.
+  Each input remains bounded to 64 KiB for the leaf and 1 MiB for each bundle.
+  Malformed PEM, duplicate DER CRLs, extra non-PEM material and oversized
+  inputs fail with one generic inspection error.
+- The same PKIX verifier validates clientAuth purpose, signatures, validity,
+  CA constraints, path length, name constraints and critical extensions.
+  The existing RSA/EC/EdDSA public-key policy is applied before revocation.
+- The CRL bundle must contain exactly one CRL for each issuing CA in the
+  verified path: the leaf issuer and every intermediate issuer up to the
+  trust anchor. A missing, ambiguous or unrelated CRL fails closed.
+- Each CRL is matched to the exact issuer certificate by issuer name and
+  AuthorityKeyIdentifier when present. The issuer must be a valid CA with
+  keyCertSign and cRLSign. Both certificate-path and CRL signatures are
+  verified using the configured issuer public keys.
+- Requires a current thisUpdate/nextUpdate interval. Delta, indirect,
+  reason-limited, distribution-point-scoped CRLs and per-entry
+  certificateIssuer extensions are rejected rather than partially applied.
+  A listed leaf or intermediate serial returns revoked. A current complete
+  set of CRLs that lists neither returns good; an expiring CRL returns
+  crl_expiring_soon.
+- The result contains only a fixed status, chain length, earliest certificate
+  expiry, count of verified CRLs and earliest verified CRL nextUpdate. It
+  never returns certificate identities, serials, fingerprints, PEM, paths,
+  private keys, provider details or parser diagnostics.
+
+This is an offline, explicit inspection function. It does not retrieve CRLs
+from distribution points, implement OCSP, merge delta CRLs, interpret
+indirect/reason-scoped CRLs, schedule refresh, gate the TLS listener or update
+trust automatically. A separately reviewed controller must obtain and
+distribute complete CRLs out of band, call the inspector on a bounded cadence
+and route only low-cardinality statuses through an approved alert path.
+
+The synthetic tests generate temporary RSA root/intermediate/client
+certificates and issuer-signed CRLs. They cover leaf and intermediate
+revocation, missing/ambiguous/unmatched CRLs, issuer key usage and key
+identifier checks, signature and freshness failures, unsupported CRL scopes,
+duplicate and oversized bundles, and a direct-root path. No production
+certificates, credentials, live station data, network endpoint, merge or
+deployment are used.

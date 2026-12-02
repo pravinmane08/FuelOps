@@ -721,94 +721,47 @@ def _chain_public_key_is_strong(public_key, minimum_rsa_bits):
     return False
 
 
-def inspect_client_certificate_chain(
-    client_certificate_file,
-    trust_bundle_file,
-    *,
-    intermediate_bundle_file=None,
-    now=None,
-    max_chain_depth=5,
-    minimum_rsa_bits=2048,
+
+def _verify_client_certificate_chain_objects(
+    leaf,
+    anchors,
+    intermediates,
+    current,
+    max_chain_depth,
+    minimum_rsa_bits,
 ):
-    """Validate an mTLS client certificate to configured trust anchors offline.
-
-    The pinned cryptography X.509 verifier builds and validates the client-auth
-    path, including signatures, validity, CA/path-length constraints, name
-    constraints and critical extensions. Intermediates are supplied separately
-    from trust anchors; no AIA, DNS, HTTP, LDAP or other network retrieval is
-    performed.
-
-    Every configured trust anchor and intermediate must be a CA with a
-    critical BasicConstraints CA:TRUE extension and keyCertSign permission.
-    Public keys in the verified path must meet the fixed algorithm policy:
-    RSA 2048-8192 bits with exponent >=65537, NIST P-256/P-384/P-521, Ed25519
-    or Ed448. DSA and other curves are rejected.
-
-    This function does not perform revocation checking. The separate CRL
-    inspector remains a direct-issuer check; OCSP and CRL distribution-point
-    retrieval are not implemented. The returned snapshot contains only a
-    fixed status, path length and earliest expiry, never certificate identity,
-    serial, fingerprint, file path, PEM content or private-key material.
-    """
-    current = _utc_now(now)
-    if type(max_chain_depth) is not int or not (
-        1 <= max_chain_depth <= _MAX_CHAIN_DEPTH
-    ):
-        raise ValueError("metrics_certificate_chain_depth_invalid")
-    if type(minimum_rsa_bits) is not int or not (
-        2048 <= minimum_rsa_bits <= 4096
-    ):
-        raise ValueError("metrics_certificate_rsa_strength_invalid")
-
-    leaf = _load_chain_leaf_certificate(client_certificate_file)
-    anchors = _load_chain_certificate_bundle(trust_bundle_file)
-    intermediates = _load_chain_certificate_bundle(
-        intermediate_bundle_file,
-        allow_none=True,
-    )
-
-    def snapshot(status, chain=()):
-        if not chain:
-            return ClientCertificateChainSnapshot(status, 0, "", 0)
-        earliest = min(certificate.not_valid_after_utc for certificate in chain)
-        return ClientCertificateChainSnapshot(
-            status=status,
-            chain_length=len(chain),
-            earliest_not_after_utc=earliest.isoformat().replace("+00:00", "Z"),
-            seconds_until_earliest_expiry=int(
-                (earliest - current).total_seconds()
-            ),
-        )
+    def rejected(status, chain=()):
+        return status, tuple(chain)
 
     try:
         leaf_constraints = leaf.extensions.get_extension_for_class(
             x509.BasicConstraints,
         ).value
     except x509.ExtensionNotFound:
-        return snapshot("client_basic_constraints_missing")
+        return rejected("client_basic_constraints_missing")
     if leaf_constraints.ca:
-        return snapshot("client_certificate_is_ca")
+        return rejected("client_certificate_is_ca")
     if current < leaf.not_valid_before_utc:
-        return snapshot("client_certificate_not_yet_valid")
+        return rejected("client_certificate_not_yet_valid")
     if current >= leaf.not_valid_after_utc:
-        return snapshot("client_certificate_expired")
+        return rejected("client_certificate_expired")
     try:
         extended_usage = leaf.extensions.get_extension_for_class(
             x509.ExtendedKeyUsage,
         ).value
     except x509.ExtensionNotFound:
-        return snapshot("client_auth_missing")
+        return rejected("client_auth_missing")
     if ExtendedKeyUsageOID.CLIENT_AUTH not in extended_usage:
-        return snapshot("client_auth_missing")
+        return rejected("client_auth_missing")
 
     for anchor in anchors:
         status = _chain_ca_policy_status(anchor, "trust_anchor")
         if status:
-            return snapshot(status)
+            return rejected(status)
     for intermediate in intermediates:
         status = _chain_ca_policy_status(intermediate, "intermediate")
         if status:
-            return snapshot(status)
+            return rejected(status)
 
     fingerprints = [
         certificate.fingerprint(hashes.SHA256())
@@ -833,8 +786,14 @@ def inspect_client_certificate_chain(
         )
         verified = verifier.verify(leaf, intermediates)
         chain = tuple(verified.chain)
-    except (VerificationError, InvalidSignature, UnsupportedAlgorithm, ValueError, TypeError):
-        return snapshot("chain_invalid")
+    except (
+        VerificationError,
+        InvalidSignature,
+        UnsupportedAlgorithm,
+        ValueError,
+        TypeError,
+    ):
+        return rejected("chain_invalid")
 
     anchor_fingerprints = {
         certificate.fingerprint(hashes.SHA256())
@@ -845,19 +804,395 @@ def inspect_client_certificate_chain(
         or chain[0].fingerprint(hashes.SHA256()) != leaf.fingerprint(hashes.SHA256())
         or chain[-1].fingerprint(hashes.SHA256()) not in anchor_fingerprints
     ):
-        return snapshot("chain_invalid")
+        return rejected("chain_invalid")
     if len(chain) - 2 > max_chain_depth:
-        return snapshot("chain_depth_exceeded")
+        return rejected("chain_depth_exceeded", chain)
 
     for certificate in chain:
         if current < certificate.not_valid_before_utc:
-            return snapshot("chain_not_yet_valid", chain)
+            return rejected("chain_not_yet_valid", chain)
         if current >= certificate.not_valid_after_utc:
-            return snapshot("chain_expired", chain)
+            return rejected("chain_expired", chain)
         if not _chain_public_key_is_strong(
             certificate.public_key(),
             minimum_rsa_bits,
         ):
-            return snapshot("key_too_weak", chain)
+            return rejected("key_too_weak", chain)
 
-    return snapshot("valid", chain)
+    return rejected("valid", chain)
+
+
+def _client_chain_snapshot(status, chain, current):
+    if not chain:
+        return ClientCertificateChainSnapshot(status, 0, "", 0)
+    earliest = min(certificate.not_valid_after_utc for certificate in chain)
+    return ClientCertificateChainSnapshot(
+        status=status,
+        chain_length=len(chain),
+        earliest_not_after_utc=earliest.isoformat().replace("+00:00", "Z"),
+        seconds_until_earliest_expiry=int((earliest - current).total_seconds()),
+    )
+
+
+def _client_chain_options(now, max_chain_depth, minimum_rsa_bits):
+    current = _utc_now(now)
+    if type(max_chain_depth) is not int or not (
+        1 <= max_chain_depth <= _MAX_CHAIN_DEPTH
+    ):
+        raise ValueError("metrics_certificate_chain_depth_invalid")
+    if type(minimum_rsa_bits) is not int or not (
+        2048 <= minimum_rsa_bits <= 4096
+    ):
+        raise ValueError("metrics_certificate_rsa_strength_invalid")
+    return current
+
+
+def inspect_client_certificate_chain(
+    client_certificate_file,
+    trust_bundle_file,
+    *,
+    intermediate_bundle_file=None,
+    now=None,
+    max_chain_depth=5,
+    minimum_rsa_bits=2048,
+):
+    """Validate an mTLS client certificate to configured trust anchors offline.
+
+    The pinned cryptography X.509 verifier builds and validates the client-auth
+    path, including signatures, validity, CA/path-length constraints, name
+    constraints and critical extensions. Intermediates are supplied separately
+    from trust anchors; no AIA, DNS, HTTP, LDAP or other network retrieval is
+    performed.
+
+    Every configured trust anchor and intermediate must be a CA with a
+    critical BasicConstraints CA:TRUE extension and keyCertSign permission.
+    Public keys in the verified path must meet the fixed algorithm policy:
+    RSA 2048-8192 bits with exponent >=65537, NIST P-256/P-384/P-521, Ed25519
+    or Ed448. DSA and other curves are rejected.
+
+    This function validates the certificate path but does not check
+    revocation. Use inspect_client_certificate_chain_revocation when a
+    complete, current CRL is available for every issuing CA in the path.
+    """
+    current = _client_chain_options(now, max_chain_depth, minimum_rsa_bits)
+    leaf = _load_chain_leaf_certificate(client_certificate_file)
+    anchors = _load_chain_certificate_bundle(trust_bundle_file)
+    intermediates = _load_chain_certificate_bundle(
+        intermediate_bundle_file,
+        allow_none=True,
+    )
+    status, chain = _verify_client_certificate_chain_objects(
+        leaf,
+        anchors,
+        intermediates,
+        current,
+        max_chain_depth,
+        minimum_rsa_bits,
+    )
+    return _client_chain_snapshot(status, chain, current)
+
+
+_MAX_CLIENT_CRL_BUNDLE_COUNT = 8
+_CLIENT_CRL_PEM_BLOCK_PATTERN = re.compile(
+    rb"-----BEGIN X509 CRL-----\s+([A-Za-z0-9+/=\s]+?)\s+-----END X509 CRL-----",
+)
+
+
+@dataclass(frozen=True)
+class ClientCertificateChainRevocationSnapshot:
+    status: str
+    chain_length: int
+    earliest_not_after_utc: str
+    seconds_until_earliest_expiry: int
+    crl_count: int
+    earliest_crl_next_update_utc: str
+    seconds_until_earliest_crl_expiry: int
+
+
+def _load_client_crl_bundle(data):
+    if (
+        not isinstance(data, bytes)
+        or not data
+        or len(data) > _MAX_CLIENT_CRL_BYTES
+    ):
+        raise CertificateInspectionError(
+            "metrics_client_chain_revocation_inspection_failed",
+        )
+
+    crls = []
+    seen_der = set()
+    cursor = 0
+    for match in _CLIENT_CRL_PEM_BLOCK_PATTERN.finditer(data):
+        if data[cursor:match.start()].strip():
+            raise CertificateInspectionError(
+                "metrics_client_chain_revocation_inspection_failed",
+            )
+        encoded = re.sub(rb"\s+", b"", match.group(1))
+        try:
+            der = base64.b64decode(encoded, validate=True)
+            if not der or der in seen_der:
+                raise ValueError
+            crl = x509.load_pem_x509_crl(match.group(0))
+        except (TypeError, ValueError, UnsupportedAlgorithm):
+            raise CertificateInspectionError(
+                "metrics_client_chain_revocation_inspection_failed",
+            ) from None
+        seen_der.add(der)
+        crls.append(crl)
+        cursor = match.end()
+        if len(crls) > _MAX_CLIENT_CRL_BUNDLE_COUNT:
+            raise CertificateInspectionError(
+                "metrics_client_chain_revocation_inspection_failed",
+            )
+
+    if not crls or data[cursor:].strip():
+        raise CertificateInspectionError(
+            "metrics_client_chain_revocation_inspection_failed",
+        )
+    return crls
+
+
+def _client_crl_issuer_matches(crl, issuer):
+    if crl.issuer != issuer.subject:
+        return False
+    try:
+        authority = crl.extensions.get_extension_for_class(
+            x509.AuthorityKeyIdentifier,
+        ).value
+    except x509.ExtensionNotFound:
+        authority = None
+    if authority is None:
+        return True
+
+    if authority.key_identifier is not None:
+        try:
+            subject_key_id = issuer.extensions.get_extension_for_class(
+                x509.SubjectKeyIdentifier,
+            ).value.digest
+        except x509.ExtensionNotFound:
+            subject_key_id = x509.SubjectKeyIdentifier.from_public_key(
+                issuer.public_key(),
+            ).digest
+        if authority.key_identifier != subject_key_id:
+            return False
+
+    if (
+        authority.authority_cert_serial_number is not None
+        and authority.authority_cert_serial_number != issuer.serial_number
+    ):
+        return False
+    if authority.authority_cert_issuer is not None:
+        expected_issuer = x509.DirectoryName(issuer.issuer)
+        if expected_issuer not in authority.authority_cert_issuer:
+            return False
+    return True
+
+
+def _check_chain_certificate_crl(certificate, issuer, crl, current, minimum):
+    if _has_unsupported_critical_extension(certificate.extensions):
+        return "certificate_critical_extension_unsupported"
+
+    issuer_status = _chain_ca_policy_status(issuer, "issuer")
+    if issuer_status:
+        return issuer_status
+    try:
+        key_usage = issuer.extensions.get_extension_for_class(
+            x509.KeyUsage,
+        ).value
+    except x509.ExtensionNotFound:
+        return "issuer_key_usage_missing"
+    if not key_usage.crl_sign:
+        return "issuer_crl_sign_missing"
+    if current < issuer.not_valid_before_utc:
+        return "issuer_not_yet_valid"
+    if current >= issuer.not_valid_after_utc:
+        return "issuer_expired"
+
+    if not _client_crl_issuer_matches(crl, issuer):
+        return "crl_issuer_mismatch"
+    if _has_unsupported_critical_extension(crl.extensions):
+        return "crl_critical_extension_unsupported"
+
+    try:
+        crl.extensions.get_extension_for_class(x509.DeltaCRLIndicator)
+    except x509.ExtensionNotFound:
+        pass
+    else:
+        return "delta_crl_unsupported"
+
+    try:
+        issuing_point = crl.extensions.get_extension_for_class(
+            x509.IssuingDistributionPoint,
+        ).value
+    except x509.ExtensionNotFound:
+        issuing_point = None
+    if issuing_point is not None and (
+        issuing_point.indirect_crl
+        or issuing_point.only_contains_user_certs
+        or issuing_point.only_contains_ca_certs
+        or issuing_point.only_contains_attribute_certs
+        or issuing_point.only_some_reasons is not None
+    ):
+        return "crl_scope_unsupported"
+
+    for revoked in crl:
+        try:
+            revoked.extensions.get_extension_for_class(x509.CertificateIssuer)
+        except x509.ExtensionNotFound:
+            continue
+        return "crl_scope_unsupported"
+
+    try:
+        signature_valid = crl.is_signature_valid(issuer.public_key())
+    except (InvalidSignature, UnsupportedAlgorithm, TypeError, ValueError):
+        signature_valid = False
+    if not signature_valid:
+        return "crl_signature_invalid"
+
+    last_update = crl.last_update_utc
+    next_update = crl.next_update_utc
+    if next_update is None:
+        return "crl_next_update_missing"
+    if next_update <= last_update:
+        return "crl_validity_invalid"
+    if current < last_update:
+        return "crl_not_yet_valid"
+    if current >= next_update:
+        return "crl_expired"
+
+    if crl.get_revoked_certificate_by_serial_number(
+        certificate.serial_number,
+    ) is not None:
+        return "revoked"
+    if int((next_update - current).total_seconds()) <= minimum:
+        return "crl_expiring_soon"
+    return "good"
+
+
+def inspect_client_certificate_chain_revocation(
+    client_certificate_file,
+    trust_bundle_file,
+    crl_bundle_file,
+    *,
+    intermediate_bundle_file=None,
+    now=None,
+    max_chain_depth=5,
+    minimum_rsa_bits=2048,
+    minimum_crl_validity_seconds=300,
+):
+    """Validate a complete client-auth path and every issuing CA's signed CRL.
+
+    The certificate path is built offline with the same PKIX, name-constraint,
+    path-length, clientAuth and public-key policy as
+    inspect_client_certificate_chain. The CRL bundle must contain exactly one
+    current, directly issued, full CRL for every issuer in the verified path:
+    the leaf issuer and each intermediate's issuer up to the trust anchor.
+
+    CRLs are verified against the exact issuer certificate, including an
+    AuthorityKeyIdentifier when present. Delta, indirect, reason-limited and
+    distribution-point-scoped CRLs are rejected rather than partially applied.
+    CRL distribution-point retrieval, OCSP, network access and automatic
+    refresh are not performed. A missing, ambiguous, stale or unverifiable CRL
+    fails closed. Only fixed statuses, chain length and aggregate expiry
+    metadata are returned; certificate identities, serials, PEM, paths,
+    private keys and parser diagnostics are never exposed.
+    """
+    current = _client_chain_options(now, max_chain_depth, minimum_rsa_bits)
+    minimum = _bounded_integer(
+        minimum_crl_validity_seconds,
+        maximum=_MAX_CLIENT_CRL_WARNING_SECONDS,
+        code="metrics_certificate_validity_window_invalid",
+    )
+
+    leaf = _load_chain_leaf_certificate(client_certificate_file)
+    anchors = _load_chain_certificate_bundle(trust_bundle_file)
+    intermediates = _load_chain_certificate_bundle(
+        intermediate_bundle_file,
+        allow_none=True,
+    )
+    crl_data = _read_bounded_public_file(
+        crl_bundle_file,
+        _MAX_CLIENT_CRL_BYTES,
+        "metrics_client_chain_revocation_inspection_failed",
+    )
+    crls = _load_client_crl_bundle(crl_data)
+
+    path_status, chain = _verify_client_certificate_chain_objects(
+        leaf,
+        anchors,
+        intermediates,
+        current,
+        max_chain_depth,
+        minimum_rsa_bits,
+    )
+
+    def snapshot(status, verified_crls=()):
+        chain_snapshot = _client_chain_snapshot(path_status, chain, current)
+        if not chain:
+            return ClientCertificateChainRevocationSnapshot(
+                status, 0, "", 0, 0, "", 0,
+            )
+        valid_crls = tuple(verified_crls)
+        if not valid_crls:
+            return ClientCertificateChainRevocationSnapshot(
+                status,
+                chain_snapshot.chain_length,
+                chain_snapshot.earliest_not_after_utc,
+                chain_snapshot.seconds_until_earliest_expiry,
+                0,
+                "",
+                0,
+            )
+        earliest_crl_expiry = min(crl.next_update_utc for crl in valid_crls)
+        return ClientCertificateChainRevocationSnapshot(
+            status,
+            chain_snapshot.chain_length,
+            chain_snapshot.earliest_not_after_utc,
+            chain_snapshot.seconds_until_earliest_expiry,
+            len(valid_crls),
+            _utc_text(earliest_crl_expiry),
+            int((earliest_crl_expiry - current).total_seconds()),
+        )
+
+    if path_status != "valid":
+        return snapshot(path_status)
+
+    used_indexes = set()
+    verified_crls = []
+    warning = False
+    for certificate, issuer in zip(chain[:-1], chain[1:]):
+        matches = [
+            (index, crl)
+            for index, crl in enumerate(crls)
+            if crl.issuer == issuer.subject
+        ]
+        if not matches:
+            return snapshot("crl_missing", verified_crls)
+        if len(matches) != 1:
+            return snapshot("crl_ambiguous", verified_crls)
+        index, crl = matches[0]
+        if index in used_indexes:
+            return snapshot("crl_ambiguous", verified_crls)
+        used_indexes.add(index)
+
+        status = _check_chain_certificate_crl(
+            certificate,
+            issuer,
+            crl,
+            current,
+            minimum,
+        )
+        if status == "revoked":
+            verified_crls.append(crl)
+            return snapshot("revoked", verified_crls)
+        if status == "crl_expiring_soon":
+            verified_crls.append(crl)
+            warning = True
+            continue
+        if status != "good":
+            return snapshot(status, verified_crls)
+        verified_crls.append(crl)
+
+    if len(used_indexes) != len(crls):
+        return snapshot("crl_issuer_unmatched", verified_crls)
+    return snapshot("crl_expiring_soon" if warning else "good", verified_crls)
