@@ -7,7 +7,7 @@ import unittest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID, ObjectIdentifier
 
 from postgres.certificate_health import (
     CertificateInspectionError,
@@ -423,6 +423,22 @@ class ClientCertificateChainRevocationTests(unittest.TestCase):
         self.assertEqual(
             self.inspect(crls=[indirect_entry, self.root_crl]).status,
             "crl_scope_unsupported",
+        )
+
+    def test_unknown_critical_revoked_entry_extension_is_rejected(self):
+        unknown = x509.UnrecognizedExtension(
+            ObjectIdentifier("1.3.6.1.4.1.55555.1"),
+            b"synthetic",
+        )
+        crl = self.make_crl(
+            self.intermediate,
+            self.intermediate_key,
+            revoked_serials=(self.client.serial_number,),
+            revoked_extensions=((unknown, True),),
+        )
+        self.assertEqual(
+            self.inspect(crls=[crl, self.root_crl]).status,
+            "crl_entry_critical_extension_unsupported",
         )
 
     def test_ambiguous_duplicate_and_unmatched_crls_fail_closed(self):

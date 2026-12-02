@@ -533,8 +533,9 @@ CRL checks for every certificate below the configured trust anchor.
   keyCertSign and cRLSign. Both certificate-path and CRL signatures are
   verified using the configured issuer public keys.
 - Requires a current thisUpdate/nextUpdate interval. Delta, indirect,
-  reason-limited, distribution-point-scoped CRLs and per-entry
-  certificateIssuer extensions are rejected rather than partially applied.
+  reason-limited, distribution-point-scoped CRLs, unknown critical revoked-entry
+  extensions and per-entry certificateIssuer extensions are rejected rather
+  than partially applied.
   A listed leaf or intermediate serial returns revoked. A current complete
   set of CRLs that lists neither returns good; an expiring CRL returns
   crl_expiring_soon.

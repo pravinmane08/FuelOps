@@ -1036,6 +1036,8 @@ def _check_chain_certificate_crl(certificate, issuer, crl, current, minimum):
         return "crl_scope_unsupported"
 
     for revoked in crl:
+        if _has_unsupported_critical_extension(revoked.extensions):
+            return "crl_entry_critical_extension_unsupported"
         try:
             revoked.extensions.get_extension_for_class(x509.CertificateIssuer)
         except x509.ExtensionNotFound:
@@ -1104,12 +1106,17 @@ def inspect_client_certificate_chain_revocation(
         code="metrics_certificate_validity_window_invalid",
     )
 
-    leaf = _load_chain_leaf_certificate(client_certificate_file)
-    anchors = _load_chain_certificate_bundle(trust_bundle_file)
-    intermediates = _load_chain_certificate_bundle(
-        intermediate_bundle_file,
-        allow_none=True,
-    )
+    try:
+        leaf = _load_chain_leaf_certificate(client_certificate_file)
+        anchors = _load_chain_certificate_bundle(trust_bundle_file)
+        intermediates = _load_chain_certificate_bundle(
+            intermediate_bundle_file,
+            allow_none=True,
+        )
+    except CertificateInspectionError:
+        raise CertificateInspectionError(
+            "metrics_client_chain_revocation_inspection_failed",
+        ) from None
     crl_data = _read_bounded_public_file(
         crl_bundle_file,
         _MAX_CLIENT_CRL_BYTES,
