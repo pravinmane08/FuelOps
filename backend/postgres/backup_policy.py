@@ -11,12 +11,12 @@ _POLICY_VERSION = "fuelops-backup-policy-v1"
 _MAX_ARTIFACTS = 1000
 _MAX_BYTES = 2**63 - 1
 _MAX_RESTORE_SECONDS = 7 * 24 * 60 * 60
-_ID = re.compile(r"backup-[a-z0-9][a-z0-9-]{0,47}\\Z")
-_REGION = re.compile(r"[a-z][a-z0-9-]{0,31}\\Z")
-_FAILURE_DOMAIN = re.compile(r"[a-z][a-z0-9-]{0,47}\\Z")
-_KEY_REF = re.compile(r"key-[a-z0-9][a-z0-9-]{0,47}\\Z")
-_SHA256 = re.compile(r"[0-9a-f]{64}\\Z")
-_TIMESTAMP = re.compile(r"\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z\\Z")
+_ID = re.compile(r"backup-[a-z0-9][a-z0-9-]{0,47}\Z")
+_REGION = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
+_FAILURE_DOMAIN = re.compile(r"[a-z][a-z0-9-]{0,47}\Z")
+_KEY_REF = re.compile(r"key-[a-z0-9][a-z0-9-]{0,47}\Z")
+_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 _ARTIFACT_FIELDS = frozenset({
     "backup_id", "created_at", "recovery_point_at", "sha256", "size_bytes",
     "region", "failure_domain", "encrypted", "key_ref", "wal_contiguous",
