@@ -1,7 +1,7 @@
 name: Backend tests
 on:
   push:
-    branches: [feature/foundation]
+    branches: [feature/foundation, feature/shift-cash-correction-v1]
   pull_request:
     branches: [main]
 jobs:
