@@ -161,11 +161,12 @@ class ClientCertificateRevocationTests(unittest.TestCase):
         return path
 
     def inspect(self, *, client=None, crl=None, trust=None, **options):
-        client_path = self.write_pem("input-client.pem", client or self.client)
-        crl_path = self.write_pem(
-            "input-client.crl", crl or self.make_crl(self.ca, self.ca_key),
-        )
-        trust_path = self.write_pem("input-trust.pem", trust or self.ca)
+        selected_crl = crl if crl is not None else self.make_crl(self.ca, self.ca_key)
+        selected_client = client if client is not None else self.client
+        selected_trust = trust if trust is not None else self.ca
+        client_path = self.write_pem("input-client.pem", selected_client)
+        crl_path = self.write_pem("input-client.crl", selected_crl)
+        trust_path = self.write_pem("input-trust.pem", selected_trust)
         return inspect_client_certificate_revocation(
             client_path,
             crl_path,
