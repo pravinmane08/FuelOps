@@ -227,3 +227,42 @@ encryption, upload/download, legal hold, retention deletion or backup schedule
 is implemented. The existing encrypted and key_ref fields remain attestations
 from a separately trusted storage adapter, not proof of KMS operation.
 Only synthetic bytes and ephemeral test keys are used.
+
+
+## Synthetic Ed25519 backup-signing key rotation (in-memory contract)
+
+\`backend/postgres/backup_keyring.py\` adds a bounded provider-neutral rotation
+contract on top of the signed-manifest functions:
+
+- \`SyntheticBackupSigningKeyring\` accepts a caller-supplied Ed25519 private
+  key and opaque signing-key ID. It does not generate, serialize, persist,
+  fetch or export key material.
+- \`sign()\` always uses the current active key. \`rotate()\` atomically changes
+  the active signer to a caller-supplied replacement and drops the previous
+  private-key reference held by the keyring.
+- Previous public keys remain trusted for verification, so manifests signed
+  before a rotation remain verifiable while newly signed manifests use the
+  replacement key. Duplicate IDs, reused public-key material, invalid key
+  types and conflicting active-key entries are rejected.
+- The verification trust set is bounded to eight keys by default and sixteen
+  at maximum. A full set blocks rotation; no historical key is silently
+  evicted. Snapshot output contains only opaque key IDs and counts.
+- Signing is serialized with rotation. Verification uses a snapshot of the
+  trusted public-key set. The keyring never returns key objects or raw key
+  bytes.
+
+This is an in-memory lifecycle contract, not durable key custody. It does not
+provide KMS/HSM integration, hardware-backed generation, secure storage,
+key revocation, automatic retirement, archive encryption or a manifest
+inventory. Historical public keys must remain trusted until an external,
+complete archive inventory review establishes that no retained manifest
+requires them. Only then may a caller construct a replacement keyring with
+the retired keys omitted. Python object replacement is not a guaranteed
+memory-zeroization mechanism; callers remain responsible for private-key
+custody and process isolation.
+
+Seventeen synthetic tests use ephemeral Ed25519 keys and in-memory archive
+bytes. They cover initial signing, single and repeated rotations, historical
+verification, duplicate/reused keys, bounded capacity, invalid trust stores,
+unknown keys and secret-free snapshots. No production key, KMS, archive,
+storage provider or live data is used.
