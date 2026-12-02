@@ -1,7 +1,7 @@
 import unittest
 
 from postgres.pitr_drill import (
-    _parse_archive_state,
+    _is_wal_name,
     _require_enabled,
     _verify_recovery_snapshot,
     run_pitr_drill,
@@ -20,21 +20,19 @@ class PointInTimeRecoveryDrillTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "pitr_drill_not_explicitly_enabled"):
             run_pitr_drill(enabled="false")
 
-    def test_parses_archiver_state(self):
-        self.assertEqual(
-            _parse_archive_state("7|00000001000000000000000A"),
-            (7, "00000001000000000000000A"),
-        )
+    def test_accepts_exact_wal_segment_name(self):
+        self.assertTrue(_is_wal_name("00000001000000000000000A"))
 
-    def test_parses_empty_archive_state(self):
-        self.assertEqual(_parse_archive_state("0|"), (0, ""))
-
-    def test_rejects_malformed_archiver_state(self):
-        for value in (None, "", "wal", "x|00000001000000000000000A",
-                      "1|short", "1|00000001000000000000000Z", "1|" + "A" * 90):
+    def test_rejects_non_segment_archive_names_as_targets(self):
+        for value in (
+            "",
+            "00000001000000000000000Z",
+            "000000010000000000000003.00000028.backup",
+            "00000002.history",
+            "00000001000000000000000A.partial",
+        ):
             with self.subTest(value=value):
-                with self.assertRaisesRegex(RuntimeError, "pitr_archive_state_invalid"):
-                    _parse_archive_state(value)
+                self.assertFalse(_is_wal_name(value))
 
     def test_accepts_exact_point_in_time_snapshot(self):
         self.assertEqual(

@@ -106,8 +106,8 @@ archive and physical base backup live under one temporary directory.
 The drill takes a physical base backup before creating a synthetic probe
 table, inserts one marker, creates a named restore point, then inserts a
 second marker. It records the WAL segment containing the post-target commit,
-forces WAL archival, and waits until that exact segment or a later segment is
-confirmed archived. It restores the base backup with the archived WAL, stops
+forces WAL archival, and waits until that exact segment exists as a non-empty
+file in the temporary archive. It restores the base backup with the archived WAL, stops
 just before the named restore-point record, promotes the recovered instance,
 and verifies that the pre-target marker exists while the post-target marker
 does not. Containers and temporary files are removed in a finally cleanup

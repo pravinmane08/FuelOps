@@ -104,31 +104,19 @@ def _is_wal_name(value):
     )
 
 
-def _parse_archive_state(value):
-    if not isinstance(value, str) or "|" not in value or len(value) > 96:
-        raise RuntimeError("pitr_archive_state_invalid")
-    count, wal_name = value.split("|", 1)
-    if not count.isdigit() or len(count) > 12:
-        raise RuntimeError("pitr_archive_state_invalid")
-    if wal_name and not _is_wal_name(wal_name):
-        raise RuntimeError("pitr_archive_state_invalid")
-    return int(count), wal_name
-
-
-def _wait_for_archive(
-    container, password, previous_count, target_wal, *, timeout=_ARCHIVE_SECONDS
-):
+def _wait_for_archive(container, target_wal, *, timeout=_ARCHIVE_SECONDS):
     if not _is_wal_name(target_wal):
         raise RuntimeError("pitr_target_wal_invalid")
     deadline = time.monotonic() + timeout
-    query = (
-        "SELECT archived_count::text || '|' || "
-        "COALESCE(last_archived_wal, '') FROM pg_stat_archiver"
-    )
+    archive_path = "/var/lib/postgresql/wal_archive/" + target_wal
     while time.monotonic() < deadline:
-        state = _parse_archive_state(_sql(container, _SOURCE_PORT, password, query))
-        if state[0] > previous_count and state[1] and state[1] >= target_wal:
-            return state[0] - previous_count
+        result = _run_docker(
+            ["exec", "--user", "postgres", container, "test", "-s", archive_path],
+            timeout=5,
+            check=False,
+        )
+        if result.returncode == 0:
+            return True
         time.sleep(0.5)
     raise RuntimeError("pitr_wal_archive_timeout")
 
@@ -278,18 +266,6 @@ def run_pitr_drill(*, enabled):
             print("pitr_stage=base_backup", flush=True)
             _take_base_backup(source, password)
 
-            archive_query = (
-                "SELECT archived_count::text || '|' || "
-                "COALESCE(last_archived_wal, '') FROM pg_stat_archiver"
-            )
-            print("pitr_stage=archive_baseline", flush=True)
-            print("pitr_stage=archive_state_read", flush=True)
-            archive_state = _sql(source, _SOURCE_PORT, password, archive_query)
-            print("pitr_stage=archive_state_received", flush=True)
-            print("pitr_archive_state=" + archive_state, flush=True)
-            baseline_count, _ = _parse_archive_state(archive_state)
-            print("pitr_stage=archive_state_parsed", flush=True)
-
             print("pitr_stage=create_probe", flush=True)
             _sql(
                 source, _SOURCE_PORT, password,
@@ -318,9 +294,7 @@ def run_pitr_drill(*, enabled):
             print("pitr_stage=switch_wal", flush=True)
             _sql(source, _SOURCE_PORT, password, "SELECT pg_switch_wal()")
             print("pitr_stage=wait_for_archive", flush=True)
-            archived_segments = _wait_for_archive(
-                source, password, baseline_count, target_wal
-            )
+            target_wal_archived = _wait_for_archive(source, target_wal)
 
             print("pitr_stage=configure_recovery", flush=True)
             _configure_recovery(source, workdir)
@@ -350,7 +324,7 @@ def run_pitr_drill(*, enabled):
                 "event": "fuelops_synthetic_postgres_pitr_v1",
                 "result": "passed",
                 "postgres_major": 16,
-                "archived_wal_segments": archived_segments,
+                "target_wal_archived": target_wal_archived,
                 **verified,
             }
         finally:
