@@ -201,12 +201,17 @@ class SyntheticBackupArchiveStore:
             raise BackupIntegrityError("backup_archive_manifest_corrupt") from None
 
         trusted_keys = self.catalog.verification_keys(deadline=deadline)
-        verified = verify_signed_backup_manifest(
-            io.BytesIO(payload),
-            envelope,
-            trusted_public_keys=trusted_keys,
-            max_artifact_bytes=self.max_artifact_bytes,
-        )
+        try:
+            verified = verify_signed_backup_manifest(
+                io.BytesIO(payload),
+                envelope,
+                trusted_public_keys=trusted_keys,
+                max_artifact_bytes=self.max_artifact_bytes,
+            )
+        except BackupIntegrityError:
+            raise
+        except ValueError:
+            raise BackupIntegrityError("backup_archive_manifest_invalid") from None
         manifest = verified["manifest"]
         if manifest["backup_id"] != backup_id:
             raise BackupIntegrityError("backup_archive_identity_mismatch")
