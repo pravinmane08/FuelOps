@@ -608,3 +608,40 @@ through an approved controller. Synthetic tests generate temporary RSA
 root/intermediate/client/delegated-responder identities and signed responses;
 no network endpoint, production certificate, credential or live station data
 is used.
+
+
+## Bounded certificate-health transition monitor (opt-in)
+
+The module backend/postgres/certificate_monitor.py provides
+CertificateHealthMonitor as a process-local policy boundary around the
+existing server-certificate, client-CA, CRL, chain and OCSP inspection
+functions.
+
+- The caller supplies an inspector, an opaque non-PII monitor handle, an
+  explicit interval and a delivery callback. Intervals are bounded from
+  30 seconds to 24 hours.
+- The caller invokes run_once() from its own scheduler. The monitor never
+  starts a background thread, sleeps, opens a socket, discovers a responder,
+  fetches a CRL/OCSP response or changes a TLS listener.
+- healthy, valid and good normalize to healthy; the known expiring_soon,
+  crl_expiring_soon and ocsp_expiring_soon states normalize to warning.
+  Revoked, stale, invalid, unknown and all other statuses normalize to
+  unhealthy; raw inspector statuses and exceptions are never forwarded.
+- Only state transitions are emitted. A first healthy inspection is silent;
+  adverse states emit one alert transition, repeated identical states are
+  deduplicated, and a return to healthy emits one recovery transition.
+- The sink must explicitly return accepted or duplicate. An exception or
+  unconfirmed result does not advance the remembered state; the next due
+  attempt reuses the same process-local idempotency key.
+- Snapshots expose only normalized state, bounded counters and time until
+  the next due inspection. The opaque monitor handle is not returned by the
+  status API.
+
+This is intentionally process-local deduplication, not a durable scheduler or
+exactly-once alert service. The sequence and remembered state reset on process
+restart. A production controller must persist transition state and enforce
+cross-restart idempotency in its durable outbox/consumer, own scheduler
+lifecycle, apply approved alert routing and define certificate inventory and
+retention policy. The synthetic tests use a fake monotonic clock, synthetic
+status snapshots and an in-memory confirmation callback only; no certificate,
+network endpoint, provider or production identity is accessed.
