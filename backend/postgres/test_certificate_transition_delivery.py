@@ -118,6 +118,8 @@ class PostgresCertificateHealthDeliveryTests(unittest.TestCase):
         item = claimed[0]
         self.assertEqual(item["entry"], entry)
         self.assertEqual(item["attempt"], 1)
+        with self.assertRaisesRegex(ValueError, "certificate_health_lease_required"):
+            self.outbox.acknowledge(entry, deadline=self.deadline)
         self.assertTrue(self.outbox.acknowledge(
             entry, deadline=self.deadline,
             lease_token=item["lease_token"], generation=item["generation"],
@@ -206,6 +208,8 @@ class PostgresCertificateHealthDeliveryTests(unittest.TestCase):
             self.queue.dead_letters(deadline=self.deadline)[0]["failure_code"],
             "unclassified_failure",
         )
+        with self.assertRaisesRegex(ValueError, "certificate_health_lease_required"):
+            self.outbox.acknowledge(entry, deadline=self.deadline)
         self.assertEqual(self.queue.claim_due(deadline=self.deadline), [])
 
     def test_expired_final_worker_lease_is_dead_lettered(self):

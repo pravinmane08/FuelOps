@@ -105,6 +105,20 @@ LEASE_COMPLETE_EXISTS_SQL = """
        AND s.generation = %s
        AND s.completed_at IS NOT NULL
 """
+LEGACY_COMPLETE_SQL = """
+    UPDATE fuelops_certificate_health_transition_retry_state AS s
+       SET completed_at = transaction_timestamp()
+      FROM fuelops_certificate_health_transition_outbox AS o
+     WHERE o.monitor_id = s.monitor_id
+       AND o.sequence = s.sequence
+       AND o.monitor_id = %s
+       AND o.sequence = %s
+       AND o.idempotency_key = %s
+       AND s.lease_token IS NULL
+       AND s.dead_lettered_at IS NULL
+       AND s.completed_at IS NULL
+    RETURNING s.monitor_id, s.sequence
+"""
 
 
 def _valid_monitor_id(value):
@@ -315,6 +329,19 @@ class SyntheticCertificateHealthTransitionOutbox:
                         if prior_completion == (1,):
                             return False
                         raise ValueError("certificate_health_lease_lost")
+                else:
+                    completed = connection.execute(
+                        LEGACY_COMPLETE_SQL, key,
+                    ).fetchone()
+                    if completed is None:
+                        prior_receipt = connection.execute(
+                            ACK_EXISTS_SQL, key,
+                        ).fetchone()
+                        if prior_receipt == (1,):
+                            return False
+                        if prior_receipt is not None:
+                            raise ValueError("certificate_health_receipt_result_invalid")
+                        raise ValueError("certificate_health_lease_required")
                 row = connection.execute(ACK_SQL, key).fetchone()
                 if row is not None:
                     if row != (entry["monitor"], entry["sequence"]):

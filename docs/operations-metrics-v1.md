@@ -733,3 +733,12 @@ transient backoff, exhaustion, worker-lease expiry, dead-letter requeue
 authorization, append-only audit facts and confirmation-before-receipt.
 No production certificate, credential, provider endpoint, live station data,
 merge or deployment is used.
+
+
+### Lease enforcement clarification
+
+After migration 0016, the legacy no-lease acknowledgement path remains available
+only for unleased, non-dead-lettered events. It atomically marks retry state
+complete with the append-only receipt. An active worker lease or dead-lettered
+event cannot be bypassed by a legacy consumer; leased consumers must present
+the current token and generation.
