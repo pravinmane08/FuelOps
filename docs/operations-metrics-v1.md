@@ -742,3 +742,46 @@ only for unleased, non-dead-lettered events. It atomically marks retry state
 complete with the append-only receipt. An active worker lease or dead-lettered
 event cannot be bypassed by a legacy consumer; leased consumers must present
 the current token and generation.
+
+
+## Caller-owned certificate-health cycle coordinator (opt-in)
+
+The module backend/postgres/certificate_health_cycle.py adds
+CertificateHealthCycle as a one-shot composition boundary for the durable
+certificate monitors and leased transition consumer.
+
+- The host scheduler calls run_once(deadline=..., delivery_limit=...) on its
+  own cadence. The cycle creates no thread or timer, sleeps nowhere, opens no
+  network connection and does not start a service.
+- It accepts at most 128 caller-owned DurableCertificateHealthMonitor
+  instances and invokes each once in the supplied order with the same
+  monotonic request deadline. It then invokes the caller-owned
+  SyntheticCertificateHealthTransitionConsumer once with a bounded batch
+  from 1 to 100.
+- A monitor's fixed result shape is validated before its counters are used.
+  Not-due and already-running monitors are counted as skipped. An inspector
+  failure that was safely persisted as unhealthy is reported as a partial
+  cycle; a persistence failure is also reported as partial while the cycle
+  still attempts to deliver already-persisted transitions from other monitors.
+- A thrown dependency error, malformed result or exhausted shared deadline
+  stops the cycle and returns only a fixed failed status and the stage
+  (inspection or delivery). Raw exceptions, monitor handles, certificate
+  metadata and provider response data are never returned.
+- The delivery result is checked for its fixed event name and bounded counts.
+  The cycle does not reinterpret provider confirmation, append receipts or
+  retry delivery itself; those remain the leased consumer and durable queue's
+  responsibility.
+- close() rejects new cycles but allows an already-running synchronous cycle
+  to finish. It does not close monitors, database pools, schedulers or the
+  consumer; the host owns and closes those resources in its shutdown order.
+- status_snapshot() exposes only aggregate monitor count, run/failure counters
+  and lifecycle flags.
+
+This is a lifecycle-aware one-shot coordinator, not a scheduler. A host may
+call it from a reviewed cron, service loop or platform scheduler, and must
+supply one trusted RequestDeadline for the complete inspection-and-delivery
+pass. Production still requires explicit scheduler ownership, worker
+concurrency limits, approved alert routing, certificate inventory/retention,
+provider idempotency, security review and operational UAT. Tests use fake
+monitors, a fake monotonic deadline and an in-memory consumer only; no
+certificate, endpoint, provider, credential or live station data is used.
