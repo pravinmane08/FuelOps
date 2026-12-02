@@ -124,6 +124,49 @@ retention policy, recurring rehearsals and UAT. The drill uses only synthetic
 database markers and a per-run synthetic password; it does not read the
 repository's normal PostgreSQL test DSN.
 
+## Synthetic backup retention and recovery-objective planner (plan-only)
+
+`backend/postgres/backup_policy.py` evaluates metadata-only backup manifests
+without opening storage, reading archive bytes, contacting a KMS, or deleting
+anything. `plan_backup_retention()` requires a caller-supplied UTC clock and
+strict manifest fields: opaque backup ID, creation/recovery timestamps,
+SHA-256 text, size, region, failure domain, encryption attestation, opaque
+key reference, WAL-contiguity attestation, and an optional paired restore-test
+timestamp/duration.
+
+The default policy is explicit and bounded:
+
+- retain the newest artifact per UTC hour for 24 hours;
+- retain the newest artifact per UTC day for 7 days;
+- retain the newest artifact per week for 4 weeks;
+- retain the newest artifact per calendar month for 12 months;
+- require at least two recoverable copies in distinct failure domains and
+  one recoverable copy in each configured region;
+- require a recoverable point no older than the configured RPO (one hour by
+  default), and a recent successful restore measurement within the configured
+  RTO (four hours by default); and
+- require a restore verification no older than 30 days by default.
+
+The planner returns fixed issue codes, aggregate RPO/RTO ages, retained opaque
+backup IDs and advisory expiry candidates. If any readiness issue exists,
+expiry candidates are suppressed. `deletion_performed` is always false; the
+result is a review aid, not a deletion command or scheduler.
+
+Important boundary: the planner validates the SHA-256 field's syntax but
+does not hash artifact bytes. `encrypted` and `key_ref` are metadata
+attestations from a future trusted storage adapter, not proof of encryption or
+key recoverability. It does not implement cloud storage, cross-region copy,
+KMS access, backup scheduling, artifact retrieval, deletion or legal hold.
+Production adoption still requires a separately reviewed storage adapter,
+least-privilege access policy, encryption/key recovery, retention/legal-hold
+rules, RPO/RTO approval, recurring restore rehearsals and operational UAT.
+
+Thirteen synthetic unit tests cover manifest validation, duplicate IDs,
+RPO/RTO breaches, stale restore tests, region/failure-domain coverage,
+retention buckets, blocked-plan expiry suppression and deterministic output.
+No artifact bytes, production storage, credentials, KMS or live station data
+are used.
+
 ## Synthetic verification
 
 CI provisions an ephemeral PostgreSQL 16 service with synthetic test-only
