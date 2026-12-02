@@ -61,6 +61,11 @@ jobs:
         env:
           FUELOPS_BACKUP_RESTORE_DRILL: "1"
         run: TMPDIR="$RUNNER_TEMP" PYTHONPATH=backend python -m postgres.backup_restore_drill
+      - name: Run synthetic PostgreSQL point-in-time recovery drill
+        timeout-minutes: 5
+        env:
+          FUELOPS_PITR_DRILL: "1"
+        run: PYTHONPATH=backend python -m postgres.pitr_drill
   web:
     runs-on: ubuntu-latest
     steps:

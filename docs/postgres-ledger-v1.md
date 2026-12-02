@@ -94,6 +94,33 @@ approval. Production backup retention, access controls, restore objectives,
 cross-region copies and recurring restore rehearsals still require separate
 review and UAT.
 
+## Synthetic point-in-time recovery drill (CI only)
+
+The PostgreSQL CI job also runs backend/postgres/pitr_drill.py with the
+explicit FUELOPS_PITR_DRILL=1 opt-in. It requires Docker and the already
+available postgres:16 image; the drill uses --pull=never, so it does not
+fetch an image or contact a registry. Two temporary PostgreSQL containers
+bind only to loopback ports 55432 and 55433. Their data directories, WAL
+archive and physical base backup live under one temporary directory.
+
+The drill takes a physical base backup before creating a synthetic probe
+table, inserts one marker, creates a named restore point, then inserts a
+second marker and forces WAL archival. It restores the base backup with the
+archived WAL, stops just before the named restore-point record, promotes the
+recovered instance, and verifies that the pre-target marker exists while the
+post-target marker does not. Containers and temporary files are removed in
+a finally cleanup path. Output contains aggregate verification facts only;
+Docker diagnostics, passwords and filesystem paths are not printed.
+
+This is a deterministic CI test of PostgreSQL 16 named-restore-point replay.
+It is not continuous WAL coverage, a production RPO/RTO claim, off-site or
+cross-region recovery, backup encryption/key recovery, storage-provider
+retrieval, automated backup scheduling, or an approved incident runbook.
+Those production controls still require separate design, access review,
+retention policy, recurring rehearsals and UAT. The drill uses only synthetic
+database markers and a per-run synthetic password; it does not read the
+repository's normal PostgreSQL test DSN.
+
 ## Synthetic verification
 
 CI provisions an ephemeral PostgreSQL 16 service with synthetic test-only
