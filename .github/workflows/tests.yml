@@ -1,7 +1,7 @@
 name: Backend tests
 on:
   push:
-    branches: [feature/foundation]
+    branches: [feature/foundation, feature/shift-cash-correction-v1]
   pull_request:
     branches: [main]
 jobs:
@@ -14,6 +14,18 @@ jobs:
           python-version: '3.12'
       - name: Install synthetic identity verifier dependencies
         run: python -m pip install -r backend/requirements-identity.txt
+      - name: Run signed backup manifest integrity contracts
+        env:
+          PYTHONPATH: backend
+        run: python -m unittest postgres.test_backup_integrity -v
+      - name: Run synthetic backup signing-key rotation contracts
+        env:
+          PYTHONPATH: backend
+        run: python -m unittest postgres.test_backup_keyring -v
+      - name: Run durable backup signing-key catalog contracts
+        env:
+          PYTHONPATH: backend
+        run: python -m unittest postgres.test_backup_key_catalog -v
       - name: Run backend tests
         run: python -m unittest discover -s backend -p 'test_*.py' -v
   postgres:
@@ -43,6 +55,29 @@ jobs:
         run: python -m pip install 'psycopg[binary]==3.2.3' -r backend/requirements-identity.txt
       - name: Run synthetic PostgreSQL migration and concurrency tests
         run: python -m unittest discover -s backend -p 'test_*.py' -v
+      - name: Configure PostgreSQL 16 backup and restore tools
+        run: |
+          mkdir -p "$RUNNER_TEMP/fuelops-pg-tools"
+          for tool in pg_dump pg_restore; do
+            cat > "$RUNNER_TEMP/fuelops-pg-tools/$tool" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec docker run --rm --network host --user "$(id -u):$(id -g)" \
+            -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGSSLMODE \
+            -v "$RUNNER_TEMP:$RUNNER_TEMP" postgres:16 "$(basename "$0")" "$@"
+          SH
+            chmod +x "$RUNNER_TEMP/fuelops-pg-tools/$tool"
+          done
+          echo "$RUNNER_TEMP/fuelops-pg-tools" >> "$GITHUB_PATH"
+      - name: Run synthetic schema backup and restore drill
+        env:
+          FUELOPS_BACKUP_RESTORE_DRILL: "1"
+        run: TMPDIR="$RUNNER_TEMP" PYTHONPATH=backend python -m postgres.backup_restore_drill
+      - name: Run synthetic PostgreSQL point-in-time recovery drill
+        timeout-minutes: 10
+        env:
+          FUELOPS_PITR_DRILL: "1"
+        run: PYTHONPATH=backend python -m postgres.pitr_drill
   web:
     runs-on: ubuntu-latest
     steps:
@@ -61,3 +96,65 @@ jobs:
           node-version: '20'
       - name: Run synthetic Expo mobile contract tests
         run: node --test mobile/*.test.mjs
+
+
+  mobile-export:
+    runs-on: ubuntu-latest
+    env:
+      CI: "1"
+      EXPO_NO_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Expo SDK dependencies
+        working-directory: mobile
+        run: npm install --no-audit --no-fund --package-lock=false
+      - name: Export Android native JavaScript bundle
+        working-directory: mobile
+        run: npx expo export --platform android --output-dir "$RUNNER_TEMP/fuelops-android-export"
+      - name: Export iOS native JavaScript bundle
+        working-directory: mobile
+        run: npx expo export --platform ios --output-dir "$RUNNER_TEMP/fuelops-ios-export"
+      - name: Verify both platform exports are non-empty
+        run: |
+          test -d "$RUNNER_TEMP/fuelops-android-export"
+          test -d "$RUNNER_TEMP/fuelops-ios-export"
+          find "$RUNNER_TEMP/fuelops-android-export" -type f -print -quit | grep -q .
+          find "$RUNNER_TEMP/fuelops-ios-export" -type f -print -quit | grep -q .
+
+  browser:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: fuelops_test
+          POSTGRES_USER: fuelops_test
+          POSTGRES_PASSWORD: fuelops_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      FUELOPS_POSTGRES_DSN: postgresql://fuelops_test:fuelops_test@localhost:5432/fuelops_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install synthetic PostgreSQL fixture driver
+        run: python -m pip install 'psycopg[binary]==3.2.3'
+      - name: Install pinned browser runner
+        run: npm install --prefix web/browser --no-save --no-package-lock playwright@1.49.1
+      - name: Install Chromium and system dependencies
+        run: web/browser/node_modules/.bin/playwright install --with-deps chromium
+      - name: Run loopback synthetic browser smoke
+        run: node --test web/browser/correction-preview.browser.mjs

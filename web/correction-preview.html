@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Synthetic read-only correction evidence preview">
+  <title>FuelOps | Correction evidence preview</title>
+  <link rel="stylesheet" href="./dashboard.css">
+</head>
+<body>
+  <header class="masthead">
+    <div>
+      <p class="eyebrow">FuelOps / Synthetic reference</p>
+      <h1>Correction evidence preview</h1>
+      <p class="subtitle">Read-only, same-origin correction facts</p>
+    </div>
+    <span class="badge">SYNTHETIC DATA</span>
+  </header>
+  <main>
+    <section class="scope" aria-labelledby="preview-scope-title">
+      <h2 id="preview-scope-title">Authorized scope</h2>
+      <form id="correction-form">
+        <div class="selectors">
+          <label for="preview-station">Station
+            <input id="preview-station" name="station" value="station-a"
+                   pattern="[A-Za-z0-9][A-Za-z0-9_\x2D]{0,63}" required>
+          </label>
+          <label for="preview-shift">Shift
+            <input id="preview-shift" name="shift" value="shift-003"
+                   pattern="[A-Za-z0-9][A-Za-z0-9_\x2D]{0,63}" required>
+          </label>
+        </div>
+        <button type="submit">Read evidence</button>
+      </form>
+      <p id="preview-status" role="status" aria-live="polite">Select a scope to read evidence.</p>
+    </section>
+    <section class="scope" aria-labelledby="outcome-title">
+      <h2 id="outcome-title">Observe an ambiguous commit</h2>
+      <p>Use the original key, corrected cash and reason from the intended
+         command to observe and compare a committed correction. Not observed
+         is not proof of rollback. No command is sent.</p>
+      <form id="outcome-form" autocomplete="off">
+        <label for="outcome-key">Original idempotency key
+          <input id="outcome-key" type="password" autocomplete="off"
+                 pattern="[A-Za-z0-9][A-Za-z0-9_.:\x2D]{0,127}" required>
+        </label>
+        <div class="selectors">
+          <label for="outcome-corrected">Intended corrected cash (₹)
+            <input id="outcome-corrected" inputmode="decimal" autocomplete="off"
+                   pattern="(?:0|[1-9][0-9]{0,8})[.][0-9]{2}" required>
+          </label>
+          <label for="outcome-reason">Intended reason
+            <select id="outcome-reason" required>
+              <option value="">Select reason</option>
+              <option value="cash_count_error">Cash count error</option>
+              <option value="entry_error">Entry error</option>
+            </select>
+          </label>
+        </div>
+        <button type="submit">Observe outcome</button>
+      </form>
+    </section>
+    <section aria-labelledby="evidence-title">
+      <h2 id="evidence-title">Append-only correction fact</h2>
+      <p>This is separate evidence. It does not change the original close,
+         lifecycle, approval, stock or settlement.</p>
+      <dl class="facts">
+        <div><dt>Tenant</dt><dd id="evidence-tenant">—</dd></div>
+        <div><dt>Station</dt><dd id="evidence-station">—</dd></div>
+        <div><dt>Shift</dt><dd id="evidence-shift">—</dd></div>
+        <div><dt>Correction ID</dt><dd id="evidence-fact">—</dd></div>
+        <div><dt>Close ID</dt><dd id="evidence-close">—</dd></div>
+        <div><dt>Original collected cash</dt><dd id="evidence-original">—</dd></div>
+        <div><dt>Corrected collected cash</dt><dd id="evidence-corrected">—</dd></div>
+        <div><dt>Signed delta</dt><dd id="evidence-delta">—</dd></div>
+        <div><dt>Reason code</dt><dd id="evidence-reason">—</dd></div>
+        <div><dt>Actor</dt><dd id="evidence-actor">—</dd></div>
+        <div><dt>Recorded at (UTC)</dt><dd id="evidence-time">—</dd></div>
+      </dl>
+    </section>
+  </main>
+  <footer>Synthetic preview · No commands, credential storage or deployment</footer>
+  <script type="module" src="./correction-preview.mjs"></script>
+</body>
+</html>

@@ -54,6 +54,25 @@ export function expectedPaise(volumeMilli, ratePaisePerLitre) {
   return Math.floor((numerator + 500) / 1000);
 }
 
+// Correction evidence is separate from the immutable close and approval.
+// It is a read-only fixture projection, not a command or accounting policy.
+function validateCorrection(shift) {
+  if (shift.correction == null) return;
+  const correction = object(shift.correction, "invalid_correction");
+  if (shift.close == null) fail("correction_without_close");
+  id(correction.id, "invalid_correction_id");
+  const original = integer(correction.originalCollectedPaise, 0, "invalid_correction_original");
+  const corrected = integer(correction.correctedCollectedPaise, 0, "invalid_correction_amount");
+  if (original !== shift.close.collectedPaise) fail("correction_original_mismatch");
+  if (corrected === original) fail("unchanged_correction");
+  if (!["cash_count_error", "entry_error"].includes(correction.reason)) fail("invalid_correction_reason");
+  id(correction.actor, "invalid_correction_actor");
+  if (typeof correction.createdAt !== "string" ||
+      !/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$/.test(correction.createdAt) ||
+      !Number.isFinite(Date.parse(correction.createdAt)) ||
+      new Date(correction.createdAt).toISOString() !== correction.createdAt) fail("invalid_correction_time");
+}
+
 export function validateFixture(data) {
   object(data, "invalid_fixture");
   id(data.tenant, "invalid_tenant");
@@ -83,6 +102,7 @@ export function validateFixture(data) {
         integer(shift.close.collectedPaise, 0, "invalid_collected");
         expectedPaise(closing - shift.open.openingMeterMilli, shift.close.ratePaisePerLitre);
       }
+      validateCorrection(shift);
       if (shift.approval != null) {
         if (shift.close == null) fail("approval_without_close");
         object(shift.approval, "invalid_approval");
@@ -152,8 +172,17 @@ export function project(data, stationId, productId, shiftId) {
       cashVariancePaise: shift.close.collectedPaise - expected,
     };
   }
+  const correction = shift.correction == null ? null : {
+    id: shift.correction.id,
+    originalCollectedPaise: shift.correction.originalCollectedPaise,
+    correctedCollectedPaise: shift.correction.correctedCollectedPaise,
+    deltaPaise: shift.correction.correctedCollectedPaise - shift.correction.originalCollectedPaise,
+    correctedCashVariancePaise: shift.correction.correctedCollectedPaise - close.expectedPaise,
+    reason: shift.correction.reason, actor: shift.correction.actor,
+    createdAt: shift.correction.createdAt,
+  };
   return {
-    tenant: data.tenant, station, product, shift, movements,
+    tenant: data.tenant, station, product, shift, movements, correction,
     state: shift.approval != null ? "APPROVED" : close ? "CLOSED" : "OPEN",
     receiptsMilli, dispensedMilli, balanceMilli: receiptsMilli - dispensedMilli, close,
   };

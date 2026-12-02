@@ -10,7 +10,11 @@
   "dependencies": {
     "expo": "~52.0.0",
     "react": "18.3.1",
-    "react-native": "0.76.9"
+    "react-native": "0.76.9",
+    "expo-asset": "~11.0.5",
+    "expo-crypto": "~14.0.2",
+    "expo-secure-store": "~14.0.1",
+    "expo-web-browser": "~14.0.2"
   },
   "engines": {
     "node": ">=20"

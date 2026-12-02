@@ -46,6 +46,18 @@ function render() {
   set("collected-cash", view.close ? formatRupees(view.close.collectedPaise) : "Not closed");
   set("cash-variance", view.close ? formatRupees(view.close.cashVariancePaise) : "Not closed");
   set("approval-actor", view.shift.approval ? view.shift.approval.actor : "Not approved");
+  // Never replace the original close or infer approval from correction evidence.
+  const correction = view.correction;
+  set("correction-status", correction ? "Recorded (separate evidence)" : "No correction recorded");
+  for (const [element, value] of [
+    ["correction-original", correction && formatRupees(correction.originalCollectedPaise)],
+    ["correction-amount", correction && formatRupees(correction.correctedCollectedPaise)],
+    ["correction-delta", correction && formatRupees(correction.deltaPaise)],
+    ["correction-variance", correction && formatRupees(correction.correctedCashVariancePaise)],
+    ["correction-reason", correction && correction.reason],
+    ["correction-actor", correction && correction.actor],
+    ["correction-time", correction && correction.createdAt],
+  ]) set(element, value || "—");
   const body = byId("movements");
   body.replaceChildren();
   for (const movement of view.movements) {

@@ -49,3 +49,31 @@ read APIs, server-side scope enforcement, pagination, error/empty/loading
 states against live data, accessibility and browser/UAT review, security
 review, operational logging and deployment configuration. Do not connect
 real station data or credentials to this fixture viewer.
+
+
+## Synthetic authenticated API preview
+
+`dashboard-api-preview.html` is an opt-in, read-only browser page for the
+existing authenticated dashboard API. It does not replace the default offline
+fixture dashboard. `dashboard-read-client.mjs` reads only the same-origin
+balance, movement and shift endpoints with `GET`, `credentials: same-origin`,
+`cache: no-store` and redirect rejection. It never accepts or stores a
+browser Bearer token, sends a tenant/actor selector, persists browser state or
+issues a command. It validates the returned station/product scope, tenant
+consistency across resources, ordered fact IDs and bounded server cursors.
+The page exposes movement and shift "load more" controls and explicit
+authentication, authorization, loading, empty and unavailable states.
+
+`backend/postgres/dashboard_preview_host.py` is a synthetic host boundary for
+this preview. It serves a strict static-asset allowlist and only the GET
+balance/movement/shift routes. A trusted injected resolver maps the opaque
+`fuelops_preview_session` cookie to a synthetic token; the host strips any
+caller-provided Authorization header, principal and cookie before invoking
+the existing verified-identity middleware. The test resolver and tokens are
+fixtures only. This module does not issue sessions, cookies or real tokens,
+and is not a production session implementation.
+
+Verification: `node --test web/*.test.mjs` and
+`python -m unittest discover -s backend -p 'test_*.py' -v`. Host tests use
+in-memory SQLite and synthetic identities only. The original offline fixture
+dashboard remains the default and requires no network.

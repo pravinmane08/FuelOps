@@ -67,3 +67,52 @@ test("dashboard exposes accessible selectors and remains offline/read-only", asy
   assert.doesNotMatch(script, /\bfetch\s*\(|XMLHttpRequest|localStorage|sessionStorage|innerHTML/);
   assert.match(script, /textContent/);
 });
+
+
+test("correction evidence is scoped, separate and preserves the original close", () => {
+  const a = project(fixture, "station-a", "diesel", "shift-003");
+  const b = project(fixture, "station-b", "diesel", "shift-003");
+  assert.equal(a.state, "CLOSED");
+  assert.equal(a.close.collectedPaise, 5900);
+  assert.equal(a.close.cashVariancePaise, -100);
+  assert.equal(a.correction.originalCollectedPaise, 5900);
+  assert.equal(a.correction.correctedCollectedPaise, 6000);
+  assert.equal(a.correction.deltaPaise, 100);
+  assert.equal(a.correction.correctedCashVariancePaise, 0);
+  assert.equal(b.correction.deltaPaise, -300);
+  assert.equal(b.correction.correctedCashVariancePaise, -500);
+  assert.equal(b.correction.actor, "synthetic-supervisor-b");
+  assert.equal(project(fixture, "station-a", "diesel", "shift-001").correction, null);
+  assert.equal(project(fixture, "station-b", "diesel", "shift-001").correction, null);
+});
+
+test("invalid correction evidence fails closed without changing close facts", () => {
+  const cases = [
+    [s => { delete s.close; }, /correction_without_close/],
+    [s => { s.correction.originalCollectedPaise = 1; }, /correction_original_mismatch/],
+    [s => { s.correction.correctedCollectedPaise = 5900; }, /unchanged_correction/],
+    [s => { s.correction.correctedCollectedPaise = -1; }, /invalid_correction_amount/],
+    [s => { s.correction.reason = "free-text"; }, /invalid_correction_reason/],
+    [s => { s.correction.actor = "bad!"; }, /invalid_correction_actor/],
+    [s => { s.correction.createdAt = "2026-02-30T10:00:00.000Z"; }, /invalid_correction_time/],
+  ];
+  for (const [change, expected] of cases) {
+    const changed = structuredClone(fixture);
+    change(changed.stations[0].shifts[2]);
+    assert.throws(() => validateFixture(changed), expected);
+  }
+});
+
+test("correction UI is accessible, read-only and clears absent evidence", async () => {
+  const html = await readFile(new URL("./index.html", import.meta.url), "utf8");
+  const script = await readFile(new URL("./dashboard.mjs", import.meta.url), "utf8");
+  assert.match(html, /aria-labelledby="correction-title"/);
+  assert.match(html, /id="correction-status" role="status" aria-live="polite"/);
+  for (const id of ["correction-original", "correction-amount", "correction-delta",
+                    "correction-variance", "correction-reason", "correction-actor", "correction-time"]) {
+    assert.match(html, new RegExp('id="' + id + '"'));
+    assert.ok(script.includes('["' + id + '"'));
+  }
+  assert.match(script, /No correction recorded/);
+  assert.doesNotMatch(script, /\bfetch\s*\(|XMLHttpRequest|localStorage|sessionStorage|innerHTML/);
+});

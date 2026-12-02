@@ -19,7 +19,18 @@ def route_template(path):
     if not isinstance(path, str) or len(path) > 1024:
         return "unmatched"
     parts = path.strip("/").split("/")
-    if len(parts) not in (4, 5, 6) or parts[:2] != ["v1", "stations"]:
+    if parts == ["v1", "operations", "metrics"]:
+        return "operations.metrics"
+    if parts == ["v1", "reconciliation", "alerts", "review"]:
+        return "reconciliation.alert_review"
+    if parts == ["v1", "reconciliation", "alerts", "dead-letters"]:
+        return "reconciliation.alert_dead_letter"
+    if parts in (
+            ["v1", "reconciliation", "alerts", "dead-letters", "requeue"],
+            ["v1", "reconciliation", "alerts", "dead-letters", "history"],
+    ):
+        return "reconciliation.alert_dead_letter"
+    if len(parts) not in (4, 5, 6, 7) or parts[:2] != ["v1", "stations"]:
         return "unmatched"
     if len(parts) == 4 and parts[3] == "movements":
         return "stock.movement"
@@ -31,10 +42,12 @@ def route_template(path):
         if len(parts) == 5:
             return {
                 "open": "shift.open", "close": "shift.close",
-                "approve": "shift.approve",
+                "approve": "shift.approve", "correct": "shift.correct",
             }.get(parts[4], "shift.read")
-        if len(parts) == 6 and parts[5] == "lifecycle":
-            return "shift.lifecycle"
+        if len(parts) == 7 and parts[5:] == ["correction", "outcome"]:
+            return "shift.correction_outcome"
+        if len(parts) == 6 and parts[5] in ("lifecycle", "correction"):
+            return "shift." + parts[5]
     return "unmatched"
 
 
@@ -98,6 +111,9 @@ class RequestTelemetry:
     def __call__(self, environ, start_response):
         started = self._now()
         request_id = uuid.uuid4().hex
+        # Internal correlation only. Overwrite any caller/server-supplied
+        # value before the application can emit a related bounded event.
+        environ["fuelops.request_id"] = request_id
         method = environ.get("REQUEST_METHOD")
         method = method if method in _METHODS else "OTHER"
         route = route_template(environ.get("PATH_INFO"))

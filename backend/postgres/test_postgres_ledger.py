@@ -15,7 +15,7 @@ try:
 except ImportError:
     psycopg = None
 
-from postgres.migrate import apply_migrations
+from postgres.migrate import MIGRATIONS, apply_migrations, plan_migrations
 
 DSN = os.environ.get("FUELOPS_POSTGRES_DSN")
 ENABLED = bool(DSN and psycopg)
@@ -40,7 +40,7 @@ class PostgresLedgerTests(unittest.TestCase):
         self.admin = psycopg.connect(DSN, autocommit=True)
         self.admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(self.schema)))
         self.db = self.connect()
-        apply_migrations(self.db)
+        apply_migrations(self.db, expected_schema=self.schema)
 
     def tearDown(self):
         self.db.close()
@@ -113,14 +113,38 @@ class PostgresLedgerTests(unittest.TestCase):
         self.assertFalse(thread.is_alive(), "worker did not finish")
 
     def test_migration_is_idempotent_and_checksum_pinned(self):
-        apply_migrations(self.db)
+        apply_migrations(self.db, expected_schema=self.schema)
         self.assertEqual(
-            self.db.execute("SELECT count(*) FROM fuelops_schema_migration").fetchone()[0], 1
+            [row[0] for row in self.db.execute(
+                "SELECT version FROM fuelops_schema_migration ORDER BY version"
+            ).fetchall()],
+            [path.name for path in sorted(MIGRATIONS.glob("*.sql"))],
         )
         self.db.execute("UPDATE fuelops_schema_migration SET checksum = 'changed'")
         self.db.commit()
         with self.assertRaisesRegex(ValueError, "migration_checksum_mismatch"):
-            apply_migrations(self.db)
+            apply_migrations(self.db, expected_schema=self.schema)
+
+    def test_migration_preflight_is_read_only_and_schema_scoped(self):
+        before = self.db.execute(
+            "SELECT count(*) FROM fuelops_schema_migration"
+        ).fetchone()[0]
+        plan = plan_migrations(self.db, expected_schema=self.schema)
+        self.assertEqual(plan["status"], "current")
+        self.assertEqual(plan["pending"], ())
+        self.assertEqual(
+            plan["applied"],
+            tuple(path.name for path in sorted(MIGRATIONS.glob("*.sql"))),
+        )
+        self.assertEqual(plan["blockers"], ())
+        after = self.db.execute(
+            "SELECT count(*) FROM fuelops_schema_migration"
+        ).fetchone()[0]
+        self.assertEqual(after, before)
+
+        wrong_schema = plan_migrations(self.db, expected_schema="fuelops_wrong_schema")
+        self.assertEqual(wrong_schema["status"], "blocked")
+        self.assertIn("migration_schema_mismatch", wrong_schema["blockers"])
 
     def test_close_wins_race_and_rejects_late_dispense(self):
         self.seed()
