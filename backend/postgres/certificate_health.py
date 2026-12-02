@@ -14,6 +14,9 @@ import os
 import re
 import subprocess
 from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, ed448, rsa
+from cryptography.x509.verification import PolicyBuilder, Store, VerificationError
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
@@ -627,3 +630,234 @@ def inspect_client_certificate_revocation(
     if int((next_update - current).total_seconds()) <= minimum:
         return snapshot("crl_expiring_soon")
     return snapshot("good")
+
+
+_MAX_CHAIN_DEPTH = 8
+_MAX_RSA_PUBLIC_KEY_BITS = 8192
+_ALLOWED_EC_CURVES = frozenset({"secp256r1", "secp384r1", "secp521r1"})
+
+
+@dataclass(frozen=True)
+class ClientCertificateChainSnapshot:
+    status: str
+    chain_length: int
+    earliest_not_after_utc: str
+    seconds_until_earliest_expiry: int
+
+
+def _load_chain_certificate_bundle(path, *, allow_none=False):
+    if path is None and allow_none:
+        return []
+    data = _read_bounded_public_file(
+        path,
+        _MAX_CLIENT_CA_BUNDLE_BYTES,
+        "metrics_client_chain_inspection_failed",
+    )
+    try:
+        blocks = _client_ca_pem_blocks(data)
+        certificates = [
+            x509.load_pem_x509_certificate(block.encode("ascii"))
+            for block in blocks
+        ]
+    except (CertificateInspectionError, TypeError, ValueError):
+        raise CertificateInspectionError(
+            "metrics_client_chain_inspection_failed",
+        ) from None
+    if not certificates or len(certificates) > _MAX_CLIENT_CA_CERTIFICATES:
+        raise CertificateInspectionError(
+            "metrics_client_chain_inspection_failed",
+        )
+    return certificates
+
+
+def _load_chain_leaf_certificate(path):
+    data = _read_bounded_public_file(
+        path,
+        _MAX_CLIENT_CERTIFICATE_BYTES,
+        "metrics_client_chain_inspection_failed",
+    )
+    try:
+        blocks = _client_ca_pem_blocks(data)
+        if len(blocks) != 1:
+            raise ValueError
+        return x509.load_pem_x509_certificate(blocks[0].encode("ascii"))
+    except (CertificateInspectionError, TypeError, ValueError):
+        raise CertificateInspectionError(
+            "metrics_client_chain_inspection_failed",
+        ) from None
+
+
+def _chain_ca_policy_status(certificate, label):
+    if _has_unsupported_critical_extension(certificate.extensions):
+        return f"{label}_critical_extension_unsupported"
+    try:
+        constraints = certificate.extensions.get_extension_for_class(
+            x509.BasicConstraints,
+        )
+    except x509.ExtensionNotFound:
+        return f"{label}_basic_constraints_missing"
+    if not constraints.critical or not constraints.value.ca:
+        return f"{label}_not_ca"
+    try:
+        usage = certificate.extensions.get_extension_for_class(x509.KeyUsage)
+    except x509.ExtensionNotFound:
+        return f"{label}_key_usage_missing"
+    if not usage.value.key_cert_sign:
+        return f"{label}_key_cert_sign_missing"
+    return None
+
+
+def _chain_public_key_is_strong(public_key, minimum_rsa_bits):
+    if isinstance(public_key, rsa.RSAPublicKey):
+        numbers = public_key.public_numbers()
+        return (
+            minimum_rsa_bits <= public_key.key_size <= _MAX_RSA_PUBLIC_KEY_BITS
+            and numbers.e >= 65537
+        )
+    if isinstance(public_key, ec.EllipticCurvePublicKey):
+        return public_key.curve.name in _ALLOWED_EC_CURVES
+    if isinstance(public_key, (ed25519.Ed25519PublicKey, ed448.Ed448PublicKey)):
+        return True
+    return False
+
+
+def inspect_client_certificate_chain(
+    client_certificate_file,
+    trust_bundle_file,
+    *,
+    intermediate_bundle_file=None,
+    now=None,
+    max_chain_depth=5,
+    minimum_rsa_bits=2048,
+):
+    """Validate an mTLS client certificate to configured trust anchors offline.
+
+    The pinned cryptography X.509 verifier builds and validates the client-auth
+    path, including signatures, validity, CA/path-length constraints, name
+    constraints and critical extensions. Intermediates are supplied separately
+    from trust anchors; no AIA, DNS, HTTP, LDAP or other network retrieval is
+    performed.
+
+    Every configured trust anchor and intermediate must be a CA with a
+    critical BasicConstraints CA:TRUE extension and keyCertSign permission.
+    Public keys in the verified path must meet the fixed algorithm policy:
+    RSA 2048-8192 bits with exponent >=65537, NIST P-256/P-384/P-521, Ed25519
+    or Ed448. DSA and other curves are rejected.
+
+    This function does not perform revocation checking. The separate CRL
+    inspector remains a direct-issuer check; OCSP and CRL distribution-point
+    retrieval are not implemented. The returned snapshot contains only a
+    fixed status, path length and earliest expiry, never certificate identity,
+    serial, fingerprint, file path, PEM content or private-key material.
+    """
+    current = _utc_now(now)
+    if type(max_chain_depth) is not int or not (
+        1 <= max_chain_depth <= _MAX_CHAIN_DEPTH
+    ):
+        raise ValueError("metrics_certificate_chain_depth_invalid")
+    if type(minimum_rsa_bits) is not int or not (
+        2048 <= minimum_rsa_bits <= 4096
+    ):
+        raise ValueError("metrics_certificate_rsa_strength_invalid")
+
+    leaf = _load_chain_leaf_certificate(client_certificate_file)
+    anchors = _load_chain_certificate_bundle(trust_bundle_file)
+    intermediates = _load_chain_certificate_bundle(
+        intermediate_bundle_file,
+        allow_none=True,
+    )
+
+    def snapshot(status, chain=()):
+        if not chain:
+            return ClientCertificateChainSnapshot(status, 0, "", 0)
+        earliest = min(certificate.not_valid_after_utc for certificate in chain)
+        return ClientCertificateChainSnapshot(
+            status=status,
+            chain_length=len(chain),
+            earliest_not_after_utc=earliest.isoformat().replace("+00:00", "Z"),
+            seconds_until_earliest_expiry=int(
+                (earliest - current).total_seconds()
+            ),
+        )
+
+    try:
+        leaf_constraints = leaf.extensions.get_extension_for_class(
+            x509.BasicConstraints,
+        ).value
+    except x509.ExtensionNotFound:
+        return snapshot("client_basic_constraints_missing")
+    if leaf_constraints.ca:
+        return snapshot("client_certificate_is_ca")
+    if current < leaf.not_valid_before_utc:
+        return snapshot("client_certificate_not_yet_valid")
+    if current >= leaf.not_valid_after_utc:
+        return snapshot("client_certificate_expired")
+    try:
+        extended_usage = leaf.extensions.get_extension_for_class(
+            x509.ExtendedKeyUsage,
+        ).value
+    except x509.ExtensionNotFound:
+        return snapshot("client_auth_missing")
+    if ExtendedKeyUsageOID.CLIENT_AUTH not in extended_usage:
+        return snapshot("client_auth_missing")
+
+    for anchor in anchors:
+        status = _chain_ca_policy_status(anchor, "trust_anchor")
+        if status:
+            return snapshot(status)
+    for intermediate in intermediates:
+        status = _chain_ca_policy_status(intermediate, "intermediate")
+        if status:
+            return snapshot(status)
+
+    fingerprints = [
+        certificate.fingerprint(hashes.SHA256())
+        for certificate in anchors + intermediates
+    ]
+    if len(set(fingerprints)) != len(fingerprints):
+        raise CertificateInspectionError(
+            "metrics_client_chain_inspection_failed",
+        )
+    if leaf.fingerprint(hashes.SHA256()) in set(fingerprints):
+        raise CertificateInspectionError(
+            "metrics_client_chain_inspection_failed",
+        )
+
+    try:
+        verifier = (
+            PolicyBuilder()
+            .store(Store(anchors))
+            .time(current)
+            .max_chain_depth(max_chain_depth)
+            .build_client_verifier()
+        )
+        verified = verifier.verify(leaf, intermediates)
+        chain = tuple(verified.chain)
+    except (VerificationError, InvalidSignature, UnsupportedAlgorithm, ValueError, TypeError):
+        return snapshot("chain_invalid")
+
+    anchor_fingerprints = {
+        certificate.fingerprint(hashes.SHA256())
+        for certificate in anchors
+    }
+    if (
+        len(chain) < 2
+        or chain[0].fingerprint(hashes.SHA256()) != leaf.fingerprint(hashes.SHA256())
+        or chain[-1].fingerprint(hashes.SHA256()) not in anchor_fingerprints
+    ):
+        return snapshot("chain_invalid")
+    if len(chain) - 2 > max_chain_depth:
+        return snapshot("chain_depth_exceeded")
+
+    for certificate in chain:
+        if current < certificate.not_valid_before_utc:
+            return snapshot("chain_not_yet_valid", chain)
+        if current >= certificate.not_valid_after_utc:
+            return snapshot("chain_expired", chain)
+        if not _chain_public_key_is_strong(
+            certificate.public_key(),
+            minimum_rsa_bits,
+        ):
+            return snapshot("key_too_weak", chain)
+
+    return snapshot("valid", chain)
