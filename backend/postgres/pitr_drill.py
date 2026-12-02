@@ -240,6 +240,7 @@ def run_pitr_drill(*, enabled):
     _require_enabled(enabled)
     if shutil.which("docker") is None:
         raise RuntimeError("pitr_docker_unavailable")
+    print("pitr_stage=image_preflight", flush=True)
     _run_docker(["image", "inspect", _IMAGE], timeout=10)
 
     suffix = uuid.uuid4().hex[:12]
@@ -257,48 +258,64 @@ def run_pitr_drill(*, enabled):
             directory.mkdir(mode=0o700)
 
         try:
+            print("pitr_stage=source_start", flush=True)
             _start_source(source, source_data, wal_archive, basebackup, password)
+            print("pitr_stage=source_ready", flush=True)
             _wait_ready(source, _SOURCE_PORT)
+            print("pitr_stage=base_backup", flush=True)
             _take_base_backup(source, password)
 
             archive_query = (
                 "SELECT archived_count::text || '|' || "
                 "COALESCE(last_archived_wal, '') FROM pg_stat_archiver"
             )
+            print("pitr_stage=archive_baseline", flush=True)
             baseline_count, _ = _parse_archive_state(
                 _sql(source, _SOURCE_PORT, password, archive_query)
             )
 
+            print("pitr_stage=create_probe", flush=True)
             _sql(
                 source, _SOURCE_PORT, password,
                 "CREATE TABLE pitr_probe (marker text PRIMARY KEY)",
             )
+            print("pitr_stage=pre_target_marker", flush=True)
             _sql(
                 source, _SOURCE_PORT, password,
                 "INSERT INTO pitr_probe(marker) VALUES ('before_restore_point')",
             )
+            print("pitr_stage=create_restore_point", flush=True)
             _sql(
                 source, _SOURCE_PORT, password,
                 "SELECT pg_create_restore_point('" + _RESTORE_POINT + "')",
             )
+            print("pitr_stage=post_target_marker", flush=True)
             _sql(
                 source, _SOURCE_PORT, password,
                 "INSERT INTO pitr_probe(marker) VALUES ('after_restore_point')",
             )
+            print("pitr_stage=target_wal", flush=True)
             target_wal = _sql(
                 source, _SOURCE_PORT, password,
                 "SELECT pg_walfile_name(pg_current_wal_lsn())",
             )
+            print("pitr_stage=switch_wal", flush=True)
             _sql(source, _SOURCE_PORT, password, "SELECT pg_switch_wal()")
+            print("pitr_stage=wait_for_archive", flush=True)
             archived_segments = _wait_for_archive(
                 source, password, baseline_count, target_wal
             )
 
+            print("pitr_stage=configure_recovery", flush=True)
             _configure_recovery(source, workdir)
+            print("pitr_stage=stop_source", flush=True)
             _run_docker(["stop", "--time", "5", source], timeout=15)
+            print("pitr_stage=start_restore", flush=True)
             _start_restore(restore, basebackup, wal_archive)
+            print("pitr_stage=wait_for_promotion", flush=True)
             _wait_for_promotion(restore, password)
 
+            print("pitr_stage=verify_recovery", flush=True)
             before_rows = _sql(
                 restore, _RESTORE_PORT, password,
                 "SELECT count(*)::text FROM pitr_probe "
