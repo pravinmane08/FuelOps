@@ -114,7 +114,9 @@ synthetic responses and no real credentials or network calls.
 Trusted production web/native session issuance, OIDC issuer configuration and
 key rotation, secure cookie/CSRF and device-session policy, production
 monitoring and retention, privacy/security and accounting review, full
-browser/device/accessibility UAT, migration backup/restore drills and
-separately approved deployment configuration remain outstanding. No
-production connection, credentials, merge or deployment is part of this
-reference.
+browser/device/accessibility UAT, production backup retention and recovery
+objectives, recurring restore rehearsals, and separately approved deployment
+configuration remain outstanding. A loopback-only synthetic PostgreSQL
+backup/restore drill now runs in CI; it does not validate production backup
+storage, encryption-key recovery or point-in-time recovery. No production
+connection, credentials, merge or deployment is part of this reference.
