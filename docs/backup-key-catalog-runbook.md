@@ -97,3 +97,25 @@ The same test module includes a PostgreSQL 16 integration test that stores
 and retrieves a synthetic archive across signing-key rotation when
 `FUELOPS_POSTGRES_DSN` points to a disposable database. No production
 archives, credentials or storage endpoints are used.
+
+
+## Signed synthetic archive-absence attestation
+
+`postgres.backup_absence_attestation.SyntheticArchiveAbsenceAttestor` is a
+provider-neutral, synthetic authorization adapter for the catalog's injected
+`authorize_release` callback. A separately trusted inventory supplies a
+signed Ed25519 statement binding the exact backup ID, catalog key ID, manifest
+digest and artifact digest, with `result=archive_absent`, an observation time
+and a one-use nonce. The verifier checks the signer against an explicitly
+configured public-key map, rejects stale/future statements, mismatched
+references, unknown signers and replayed nonces, and returns only the exact
+`{authorized, reason_code}` decision expected by the catalog.
+
+This verifier does not inspect storage and cannot prove absence by itself. Its
+inventory provider and signing key are a trust boundary. Nonce replay tracking
+is process-local; production use requires durable replay protection, protected
+key custody, independent inventory controls and a separately reviewed legal /
+operational hold check. The synthetic contract tests use ephemeral keys and
+synthetic metadata only:
+
+    PYTHONPATH=backend python -m unittest postgres.test_backup_absence_attestation -v
