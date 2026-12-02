@@ -659,7 +659,7 @@ def _load_chain_certificate_bundle(path, *, allow_none=False):
             x509.load_pem_x509_certificate(block.encode("ascii"))
             for block in blocks
         ]
-    except (CertificateInspectionError, TypeError, ValueError):
+    except (CertificateInspectionError, TypeError, ValueError, UnsupportedAlgorithm):
         raise CertificateInspectionError(
             "metrics_client_chain_inspection_failed",
         ) from None
@@ -681,7 +681,7 @@ def _load_chain_leaf_certificate(path):
         if len(blocks) != 1:
             raise ValueError
         return x509.load_pem_x509_certificate(blocks[0].encode("ascii"))
-    except (CertificateInspectionError, TypeError, ValueError):
+    except (CertificateInspectionError, TypeError, ValueError, UnsupportedAlgorithm):
         raise CertificateInspectionError(
             "metrics_client_chain_inspection_failed",
         ) from None
