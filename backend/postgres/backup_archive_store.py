@@ -16,7 +16,7 @@ from postgres.backup_integrity import (
 )
 
 
-_BACKUP_ID = re.compile(r"backup-[a-z0-9][a-z0-9-]{0,47}\\Z")
+_BACKUP_ID = re.compile(r"backup-[a-z0-9][a-z0-9-]{0,47}")
 _READ_CHUNK_BYTES = 1024 * 1024
 _DEFAULT_MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 _MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
