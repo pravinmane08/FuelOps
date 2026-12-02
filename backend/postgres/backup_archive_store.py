@@ -91,6 +91,8 @@ class SyntheticBackupArchiveStore:
         self.max_total_bytes = max_total_bytes
         self.max_objects = max_objects
         self._total_bytes = 0
+        self._reserved_bytes = 0
+        self._staging = threading.BoundedSemaphore(1)
         self._lock = threading.RLock()
         self._objects = {}
 
@@ -144,59 +146,80 @@ class SyntheticBackupArchiveStore:
         retained_until,
         deadline,
     ):
-        """Verify and store one immutable synthetic archive; exact replay is safe."""
-        payload = self._read_bounded(artifact_stream)
-        envelope_bytes = _encode_envelope(envelope)
-        normalized_envelope = json.loads(envelope_bytes.decode("ascii"))
-        manifest = normalized_envelope.get("manifest")
-        if type(manifest) is not dict:
-            raise ValueError("backup_archive_manifest_invalid")
-
-        backup_id = _validate_backup_id(manifest.get("backup_id"))
-        key_id = normalized_envelope.get("key_id")
-        if not isinstance(key_id, str):
-            raise ValueError("backup_archive_signing_key_id_invalid")
-        digest = hashlib.sha256(payload).hexdigest()
-
-        with self._lock:
-            existing = self._objects.get(backup_id)
-            if existing is not None:
+        """Verify and store one immutable synthetic archive; reserve memory first."""
+        # Serialize staging and reserve the maximum possible object footprint
+        # before reading caller-controlled bytes. This bounds stored + in-flight
+        # payload memory even when multiple writers arrive concurrently.
+        if not self._staging.acquire(blocking=False):
+            raise ValueError("backup_archive_staging_capacity_reached")
+        reserved = self.max_artifact_bytes
+        converted = False
+        try:
+            with self._lock:
                 if (
-                    existing["artifact"] != payload
-                    or existing["envelope"] != envelope_bytes
+                    reserved
+                    > self.max_total_bytes - self._total_bytes - self._reserved_bytes
                 ):
-                    raise ValueError("backup_archive_immutable_conflict")
-            elif len(self._objects) >= self.max_objects:
-                raise ValueError("backup_archive_capacity_reached")
-            elif len(payload) > self.max_total_bytes - self._total_bytes:
-                raise ValueError("backup_archive_total_capacity_reached")
+                    raise ValueError("backup_archive_total_capacity_reached")
+                self._reserved_bytes += reserved
 
-            reference = self.catalog.record_verified_manifest(
-                io.BytesIO(payload),
-                normalized_envelope,
-                retained_until=retained_until,
-                deadline=deadline,
-            )
-            self._validate_catalog_reference(
-                reference,
-                backup_id=backup_id,
-                key_id=key_id,
-                digest=digest,
-            )
+            payload = self._read_bounded(artifact_stream)
+            envelope_bytes = _encode_envelope(envelope)
+            normalized_envelope = json.loads(envelope_bytes.decode("ascii"))
+            manifest = normalized_envelope.get("manifest")
+            if type(manifest) is not dict:
+                raise ValueError("backup_archive_manifest_invalid")
 
-            if existing is not None:
-                return self._snapshot(backup_id, existing, status="unchanged")
+            backup_id = _validate_backup_id(manifest.get("backup_id"))
+            key_id = normalized_envelope.get("key_id")
+            if not isinstance(key_id, str):
+                raise ValueError("backup_archive_signing_key_id_invalid")
+            digest = hashlib.sha256(payload).hexdigest()
 
-            record = {
-                "artifact": payload,
-                "envelope": envelope_bytes,
-                "sha256": digest,
-                "size_bytes": len(payload),
-                "key_id": key_id,
-            }
-            self._objects[backup_id] = record
-            self._total_bytes += len(payload)
-            return self._snapshot(backup_id, record, status="stored")
+            with self._lock:
+                existing = self._objects.get(backup_id)
+                if existing is not None:
+                    if (
+                        existing["artifact"] != payload
+                        or existing["envelope"] != envelope_bytes
+                    ):
+                        raise ValueError("backup_archive_immutable_conflict")
+                elif len(self._objects) >= self.max_objects:
+                    raise ValueError("backup_archive_capacity_reached")
+
+                reference = self.catalog.record_verified_manifest(
+                    io.BytesIO(payload),
+                    normalized_envelope,
+                    retained_until=retained_until,
+                    deadline=deadline,
+                )
+                self._validate_catalog_reference(
+                    reference,
+                    backup_id=backup_id,
+                    key_id=key_id,
+                    digest=digest,
+                )
+
+                if existing is not None:
+                    return self._snapshot(backup_id, existing, status="unchanged")
+
+                record = {
+                    "artifact": payload,
+                    "envelope": envelope_bytes,
+                    "sha256": digest,
+                    "size_bytes": len(payload),
+                    "key_id": key_id,
+                }
+                self._objects[backup_id] = record
+                self._total_bytes += len(payload)
+                self._reserved_bytes -= reserved
+                converted = True
+                return self._snapshot(backup_id, record, status="stored")
+        finally:
+            if not converted:
+                with self._lock:
+                    self._reserved_bytes -= reserved
+            self._staging.release()
 
     def get_archive(self, backup_id, *, deadline):
         """Retrieve bytes only after current catalog trust and archive checks pass."""
