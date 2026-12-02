@@ -2,6 +2,7 @@
 import http.client
 from pathlib import Path
 import shutil
+import socket
 import ssl
 import subprocess
 import tempfile
@@ -57,6 +58,18 @@ class PrivateMetricsTLSServerTests(unittest.TestCase):
             "-CAkey", str(cls.ca_key), "-CAcreateserial", "-out", str(cls.server_cert),
             "-days", "1", "-sha256", "-extfile", str(server_ext))
 
+        rotated_server_csr = root / "rotated-server.csr"
+        cls.rotated_server_cert = root / "rotated-server.crt"
+        cls.rotated_server_key = root / "rotated-server.key"
+        run("req", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", str(cls.rotated_server_key),
+            "-out", str(rotated_server_csr),
+            "-subj", "/CN=rotated.synthetic.invalid")
+        run("x509", "-req", "-in", str(rotated_server_csr), "-CA", str(cls.ca),
+            "-CAkey", str(cls.ca_key), "-CAcreateserial",
+            "-out", str(cls.rotated_server_cert), "-days", "1",
+            "-sha256", "-extfile", str(server_ext))
+
         client_csr = root / "client.csr"
         client_ext = root / "client.ext"
         client_ext.write_text(
@@ -85,6 +98,24 @@ class PrivateMetricsTLSServerTests(unittest.TestCase):
         }
         values.update(kwargs)
         return PrivateMetricsTLSServer(**values)
+
+    def peer_certificate(self, server):
+        client_context = ssl.create_default_context(cafile=str(self.ca))
+        client_context.load_cert_chain(str(self.client_cert), str(self.client_key))
+        connection = socket.create_connection(
+            ("127.0.0.1", server.bound_port), timeout=2,
+        )
+        try:
+            secure = client_context.wrap_socket(
+                connection, server_hostname="127.0.0.1",
+            )
+            try:
+                return secure.getpeercert(binary_form=True)
+            finally:
+                secure.close()
+        except Exception:
+            connection.close()
+            raise
 
     def test_private_bind_policy_accepts_loopback_and_rfc1918_only(self):
         for host in ("127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.254", "192.168.1.20"):
@@ -196,6 +227,53 @@ class PrivateMetricsTLSServerTests(unittest.TestCase):
             server.start()
         self.assertNotIn("/missing", str(caught.exception))
         self.assertEqual(server.status_snapshot(), {"state": "failed"})
+
+    def test_certificate_bundle_rotation_updates_future_handshakes(self):
+        server = self.make_server().start()
+        try:
+            original = self.peer_certificate(server)
+            self.assertTrue(original)
+            self.assertTrue(server.reload_certificates(
+                certificate_file=self.rotated_server_cert,
+                private_key_file=self.rotated_server_key,
+                client_ca_file=self.ca,
+            ))
+            rotated = self.peer_certificate(server)
+            self.assertNotEqual(original, rotated)
+            self.assertEqual(server.status_snapshot(), {"state": "running"})
+        finally:
+            self.assertTrue(server.close(timeout_seconds=2))
+
+    def test_invalid_rotation_preserves_last_known_good_context(self):
+        server = self.make_server().start()
+        try:
+            original = self.peer_certificate(server)
+            with tempfile.TemporaryDirectory(prefix="fuelops-invalid-rotation-") as directory:
+                invalid_certificate = Path(directory) / "invalid.crt"
+                invalid_certificate.write_text("synthetic invalid certificate\\n", encoding="ascii")
+                with self.assertRaisesRegex(
+                    RuntimeError, "metrics_tls_certificate_reload_failed",
+                ) as caught:
+                    server.reload_certificates(
+                        certificate_file=invalid_certificate,
+                        private_key_file=self.server_key,
+                        client_ca_file=self.ca,
+                    )
+                self.assertNotIn(directory, str(caught.exception))
+            self.assertEqual(self.peer_certificate(server), original)
+            self.assertEqual(server.status_snapshot(), {"state": "running"})
+        finally:
+            self.assertTrue(server.close(timeout_seconds=2))
+
+    def test_certificate_reload_requires_complete_bundle_and_running_server(self):
+        server = self.make_server()
+        with self.assertRaisesRegex(
+            RuntimeError, "metrics_tls_server_not_running",
+        ):
+            server.reload_certificates()
+        with self.assertRaisesRegex(ValueError, "metrics_tls_files_required"):
+            server.reload_certificates(certificate_file=self.rotated_server_cert)
+        self.assertTrue(server.close())
 
 
 if __name__ == "__main__":

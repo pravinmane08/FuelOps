@@ -52,6 +52,18 @@ def _timeout(value, *, minimum, maximum, code):
     return float(value)
 
 
+def _tls_paths(certificate_file, private_key_file, client_ca_file):
+    try:
+        paths = tuple(os.fspath(path) for path in (
+            certificate_file, private_key_file, client_ca_file,
+        ))
+    except TypeError:
+        raise ValueError("metrics_tls_files_required") from None
+    if any(not isinstance(path, str) or not path for path in paths):
+        raise ValueError("metrics_tls_files_required")
+    return paths
+
+
 class _NullWriter:
     def write(self, value):
         return len(value)
@@ -110,9 +122,17 @@ class _PrivateMetricsWSGIServer(WSGIServer):
     def __init__(self, address, application, handler_class, tls_context,
                  socket_timeout_seconds):
         self._tls_context = tls_context
+        self._tls_context_lock = threading.Lock()
         self._socket_timeout_seconds = socket_timeout_seconds
         super().__init__(address, handler_class)
         self.set_app(application)
+
+    def replace_tls_context(self, context):
+        """Atomically use a validated context for subsequent TLS handshakes."""
+        if not isinstance(context, ssl.SSLContext):
+            raise ValueError("metrics_tls_context_invalid")
+        with self._tls_context_lock:
+            self._tls_context = context
 
     def server_bind(self):
         # Avoid HTTPServer.server_bind's reverse-DNS lookup. Bind only the
@@ -125,8 +145,10 @@ class _PrivateMetricsWSGIServer(WSGIServer):
     def get_request(self):
         connection, address = socketserver.TCPServer.get_request(self)
         connection.settimeout(self._socket_timeout_seconds)
+        with self._tls_context_lock:
+            tls_context = self._tls_context
         try:
-            secure = self._tls_context.wrap_socket(connection, server_side=True)
+            secure = tls_context.wrap_socket(connection, server_side=True)
         except (OSError, ssl.SSLError):
             connection.close()
             raise
@@ -165,14 +187,9 @@ class PrivateMetricsTLSServer:
             socket_timeout_seconds, minimum=_MIN_SOCKET_TIMEOUT,
             maximum=_MAX_SOCKET_TIMEOUT, code="metrics_socket_timeout_invalid",
         )
-        paths = (certificate_file, private_key_file, client_ca_file)
-        try:
-            paths = tuple(os.fspath(path) for path in paths)
-        except TypeError:
-            raise ValueError("metrics_tls_files_required") from None
-        if any(not isinstance(path, str) or not path for path in paths):
-            raise ValueError("metrics_tls_files_required")
-        self._certificate_file, self._private_key_file, self._client_ca_file = paths
+        self._certificate_file, self._private_key_file, self._client_ca_file = (
+            _tls_paths(certificate_file, private_key_file, client_ca_file)
+        )
         self._lock = threading.Lock()
         self._close_lock = threading.Lock()
         self._state = "new"
@@ -180,7 +197,14 @@ class PrivateMetricsTLSServer:
         self._thread = None
         self._shutdown_thread = None
 
-    def _context(self):
+    def _context(self, paths=None):
+        if paths is None:
+            paths = (
+                self._certificate_file,
+                self._private_key_file,
+                self._client_ca_file,
+            )
+        certificate_file, private_key_file, client_ca_file = paths
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.options |= ssl.OP_NO_COMPRESSION
@@ -188,10 +212,10 @@ class PrivateMetricsTLSServer:
             context.options |= ssl.OP_NO_RENEGOTIATION
         context.verify_mode = ssl.CERT_REQUIRED
         context.load_cert_chain(
-            certfile=self._certificate_file,
-            keyfile=self._private_key_file,
+            certfile=certificate_file,
+            keyfile=private_key_file,
         )
-        context.load_verify_locations(cafile=self._client_ca_file)
+        context.load_verify_locations(cafile=client_ca_file)
         return context
 
     def start(self):
@@ -230,6 +254,46 @@ class PrivateMetricsTLSServer:
             self._thread = thread
             self._state = "running"
         return self
+
+    def reload_certificates(self, *, certificate_file=None,
+                            private_key_file=None, client_ca_file=None):
+        """Validate a complete replacement bundle and swap future handshakes.
+
+        Supply all three paths together, or omit all three to reload the
+        currently configured files. Existing TLS connections are not
+        interrupted. A failed candidate never replaces the active context.
+        """
+        supplied = (certificate_file, private_key_file, client_ca_file)
+        if any(path is not None for path in supplied) and not all(
+                path is not None for path in supplied):
+            raise ValueError("metrics_tls_files_required")
+
+        with self._lock:
+            if self._state != "running" or self._server is None:
+                raise RuntimeError("metrics_tls_server_not_running")
+            server = self._server
+            current_paths = (
+                self._certificate_file,
+                self._private_key_file,
+                self._client_ca_file,
+            )
+
+        paths = _tls_paths(*(supplied if all(
+            path is not None for path in supplied
+        ) else current_paths))
+        try:
+            candidate = self._context(paths)
+        except Exception:
+            # Keep the last-known-good context and never disclose file paths,
+            # OpenSSL diagnostics, certificate contents or private-key data.
+            raise RuntimeError("metrics_tls_certificate_reload_failed") from None
+
+        with self._lock:
+            if self._state != "running" or self._server is not server:
+                raise RuntimeError("metrics_tls_server_not_running")
+            server.replace_tls_context(candidate)
+            self._certificate_file, self._private_key_file, self._client_ca_file = paths
+        return True
 
     @property
     def bound_port(self):

@@ -293,8 +293,41 @@ an uncredentialed client is rejected, and exercise bounded shutdown. No real
 certificate, key, endpoint, network target or monitoring provider is stored
 in the repository. This adapter is not a reverse proxy, load balancer, public
 listener, firewall rule or production service deployment. Production use
-still requires dedicated certificate issuance/rotation, firewall policy,
-monitoring-client identity management, security review and service UAT.
+still requires dedicated certificate issuance, an approved rotation controller,
+firewall policy, monitoring-client identity management, security review and
+service UAT.
+
+## Certificate bundle rotation (opt-in)
+
+PrivateMetricsTLSServer.reload_certificates() reloads the currently configured
+certificate, private key and client CA files. A replacement bundle can instead
+be supplied by passing all three paths together:
+
+    server.reload_certificates(
+        certificate_file="/run/secrets/metrics-v2/server.crt",
+        private_key_file="/run/secrets/metrics-v2/server.key",
+        client_ca_file="/run/secrets/metrics-v2/client-ca.crt",
+    )
+
+The method builds a complete candidate SSLContext before changing the active
+listener. Certificate-chain/key loading and client-CA loading must all succeed;
+then one lock-protected context swap applies the bundle to future TLS
+handshakes. Existing TLS connections are not interrupted. A failed candidate
+raises only metrics_tls_certificate_reload_failed, leaves the last-known-good
+context and configured paths unchanged, and does not disclose OpenSSL details
+or file paths. Supply all three replacement paths together or none; partial
+bundles are rejected.
+
+Use immutable, permission-restricted, versioned certificate files and invoke
+rotation from an explicitly managed operator/controller after the complete
+bundle is available. The server does not watch files, schedule rotation, issue
+certificates, publish trust bundles or automatically retry failures. A reload
+only proves that the configured files can be loaded and the private key matches
+the certificate chain; it does not check certificate expiry, SAN policy,
+revocation/CRL/OCSP, key-strength policy or monitoring-client inventory. Those
+checks and alerting belong to the separately reviewed certificate-management
+process. Only future handshakes use the replacement context; established
+connections retain their existing TLS session until they close.
 
 This implementation uses Python's standard-library wsgiref server as a
 small, synchronous reference adapter for loopback/private-network contract
