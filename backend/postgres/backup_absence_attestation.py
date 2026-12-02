@@ -83,7 +83,16 @@ class SyntheticArchiveAbsenceAttestor:
         if key is None or type(statement) is not dict or not isinstance(signature, str):
             return {"authorized": False, "reason_code": "not_authorized"}
         try:
-            raw_signature = base64.urlsafe_b64decode(signature.encode("ascii") + b"=" * (-len(signature) % 4))
+            encoded_signature = signature.encode("ascii")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{86}", signature):
+                return {"authorized": False, "reason_code": "not_authorized"}
+            raw_signature = base64.b64decode(
+                encoded_signature + b"==", altchars=b"-_", validate=True,
+            )
+            if len(raw_signature) != 64 or base64.urlsafe_b64encode(
+                raw_signature,
+            ).decode("ascii").rstrip("=") != signature:
+                return {"authorized": False, "reason_code": "not_authorized"}
             key.verify(raw_signature, canonical_attestation_bytes(statement))
         except (InvalidSignature, ValueError, UnicodeError):
             return {"authorized": False, "reason_code": "not_authorized"}
