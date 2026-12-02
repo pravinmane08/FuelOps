@@ -71,7 +71,10 @@ in-memory contract only; it is not a durable storage provider.
 - Backup IDs are immutable. An exact replay is idempotent; a different
   envelope or archive for an existing ID is rejected.
 - The default object count is 128. Capacity is checked before a catalog
-  reference is created.
+  reference is created. A single staging slot reserves the maximum per-object
+  footprint before reading a stream; stored plus in-flight bytes therefore
+  remain within the aggregate memory budget. Concurrent staging is rejected
+  rather than allowed to exceed the bound.
 - `get_archive` loads the catalog's current active and verify-only public
   keys, verifies the Ed25519 signature, re-hashes the stored bytes and checks
   the requested backup ID before returning the archive.
