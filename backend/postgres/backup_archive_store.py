@@ -20,6 +20,8 @@ _BACKUP_ID = re.compile(r"backup-[a-z0-9][a-z0-9-]{0,47}")
 _READ_CHUNK_BYTES = 1024 * 1024
 _DEFAULT_MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 _MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
+_DEFAULT_MAX_TOTAL_BYTES = 64 * 1024 * 1024
+_MAX_TOTAL_BYTES = 256 * 1024 * 1024
 _DEFAULT_MAX_OBJECTS = 128
 _MAX_OBJECTS = 128
 _MAX_ENVELOPE_BYTES = 16 * 1024
@@ -64,6 +66,7 @@ class SyntheticBackupArchiveStore:
         catalog,
         *,
         max_artifact_bytes=_DEFAULT_MAX_ARTIFACT_BYTES,
+        max_total_bytes=_DEFAULT_MAX_TOTAL_BYTES,
         max_objects=_DEFAULT_MAX_OBJECTS,
     ):
         if not callable(getattr(catalog, "record_verified_manifest", None)):
@@ -75,12 +78,19 @@ class SyntheticBackupArchiveStore:
             or not 1 <= max_artifact_bytes <= _MAX_ARTIFACT_BYTES
         ):
             raise ValueError("backup_archive_size_limit_invalid")
+        if (
+            type(max_total_bytes) is not int
+            or not max_artifact_bytes <= max_total_bytes <= _MAX_TOTAL_BYTES
+        ):
+            raise ValueError("backup_archive_total_size_limit_invalid")
         if type(max_objects) is not int or not 1 <= max_objects <= _MAX_OBJECTS:
             raise ValueError("backup_archive_object_limit_invalid")
 
         self.catalog = catalog
         self.max_artifact_bytes = max_artifact_bytes
+        self.max_total_bytes = max_total_bytes
         self.max_objects = max_objects
+        self._total_bytes = 0
         self._lock = threading.RLock()
         self._objects = {}
 
@@ -158,6 +168,8 @@ class SyntheticBackupArchiveStore:
                     raise ValueError("backup_archive_immutable_conflict")
             elif len(self._objects) >= self.max_objects:
                 raise ValueError("backup_archive_capacity_reached")
+            elif len(payload) > self.max_total_bytes - self._total_bytes:
+                raise ValueError("backup_archive_total_capacity_reached")
 
             reference = self.catalog.record_verified_manifest(
                 io.BytesIO(payload),
@@ -183,6 +195,7 @@ class SyntheticBackupArchiveStore:
                 "key_id": key_id,
             }
             self._objects[backup_id] = record
+            self._total_bytes += len(payload)
             return self._snapshot(backup_id, record, status="stored")
 
     def get_archive(self, backup_id, *, deadline):
