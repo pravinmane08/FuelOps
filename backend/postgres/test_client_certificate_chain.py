@@ -208,9 +208,12 @@ class ClientCertificateChainTests(unittest.TestCase):
             "input-client.pem",
             self.client if client is None else client,
         )
+        selected_trust = [self.root_ca] if trust is None else (
+            list(trust) if isinstance(trust, (list, tuple)) else [trust]
+        )
         trust_path = self.write_bundle(
             "input-trust.pem",
-            self.root_ca if trust is None else trust,
+            *selected_trust,
         )
         intermediate_path = None
         if intermediates is not None:
