@@ -464,3 +464,46 @@ selection, clientAuth and CA key usage, unsupported delta/indirect CRLs,
 certificate validity and bounded malformed inputs. No production
 certificates, credentials, station data, network endpoint, merge or deployment
 are used.
+
+## Offline mTLS client certificate path validation (opt-in)
+
+\`backend/postgres/certificate_health.py\` now provides
+\`inspect_client_certificate_chain()\` for a separately managed mTLS
+certificate controller. It builds a client-authentication path from one leaf
+certificate, a separately supplied intermediate bundle and a trust-anchor
+bundle. Trust anchors are never mixed with untrusted intermediate candidates.
+
+- Each PEM bundle is bounded to 1 MiB and at most eight certificates; the leaf
+  is bounded to 64 KiB. Malformed material, duplicate certificates across the
+  intermediate and trust bundles, and a leaf duplicated in either bundle fail
+  with one generic inspection error.
+- The pinned \`cryptography==44.0.1\` X.509 client verifier performs offline path
+  construction and validation. It checks certificate signatures and validity,
+  client-authentication purpose, critical extensions, CA constraints,
+  path-length constraints and name constraints. The configured maximum
+  intermediate depth is bounded to 1–8.
+- The leaf must be a non-CA certificate with the clientAuth EKU. Every supplied
+  intermediate and trust anchor must have a critical Basic Constraints
+  CA:TRUE extension and keyCertSign permission.
+- Every public key in the verified path must meet the fixed strength policy:
+  RSA 2048–8192 bits with exponent at least 65537, NIST P-256/P-384/P-521,
+  Ed25519 or Ed448. DSA, unknown key types and other EC curves are rejected.
+  The minimum RSA size is configurable only from 2048 to 4096 bits.
+- The fixed result status is \`valid\`, \`key_too_weak\`, a bounded policy status
+  such as \`client_auth_missing\` / \`intermediate_not_ca\`, or \`chain_invalid\`.
+  The snapshot contains only path length and the earliest expiry timestamp;
+  it does not expose subjects, issuers, serials, fingerprints, PEM, paths,
+  public-key bytes or private keys.
+
+No AIA, DNS, HTTP, LDAP, CRL distribution point or other network retrieval is
+performed. This path validator does not perform revocation checking and does
+not change the existing \`inspect_client_certificate_revocation()\` behavior:
+that separate CRL inspector remains a direct-issuer check. OCSP, CRL retrieval
+and refresh, intermediate-chain revocation policy, automated scheduling,
+alert delivery, certificate issuance and rotation remain separate work.
+
+The synthetic tests build temporary RSA root/intermediate/client chains and
+exercise direct and intermediate paths, untrusted/missing issuers, path-length
+and name constraints, clientAuth, CA/key-usage policy, expiry, weak RSA keys,
+duplicate bundles and configuration bounds. No production certificate,
+identity, private key, network endpoint or live station data is used.
