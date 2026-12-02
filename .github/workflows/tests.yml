@@ -60,7 +60,7 @@ jobs:
       - name: Run synthetic schema backup and restore drill
         env:
           FUELOPS_BACKUP_RESTORE_DRILL: "1"
-        run: PYTHONPATH=backend python -m postgres.backup_restore_drill
+        run: TMPDIR="$RUNNER_TEMP" PYTHONPATH=backend python -m postgres.backup_restore_drill
   web:
     runs-on: ubuntu-latest
     steps:
