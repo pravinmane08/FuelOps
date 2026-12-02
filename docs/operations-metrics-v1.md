@@ -645,3 +645,50 @@ lifecycle, apply approved alert routing and define certificate inventory and
 retention policy. The synthetic tests use a fake monotonic clock, synthetic
 status snapshots and an in-memory confirmation callback only; no certificate,
 network endpoint, provider or production identity is accessed.
+
+
+## Durable certificate-health transition outbox (opt-in)
+
+The process-local CertificateHealthMonitor remains available for lightweight
+single-process use. For cross-restart state and deduplication, the opt-in
+SyntheticCertificateHealthTransitionOutbox in
+backend/postgres/certificate_transition_outbox.py adds migration 0015 and
+DurableCertificateHealthMonitor.
+
+- The durable monitor submits every normalized observation, including an
+  initially healthy observation, to PostgreSQL. This lets a new process detect
+  recovery from a previously warning/unhealthy state instead of treating the
+  first post-restart healthy result as a silent baseline.
+- One row per opaque non-PII monitor handle stores only normalized state,
+  a monotonic transition sequence and a database timestamp. No certificate
+  subject, issuer, serial, fingerprint, PEM, private key, endpoint, hostname,
+  tenant, station or actor is stored.
+- A state change and its append-only outbox event commit in one transaction.
+  PostgreSQL row locking serializes concurrent observations across workers.
+  A persisted per-monitor sequence forms the stable SHA-256 idempotency key,
+  so process restarts cannot reset it.
+- Initial healthy state is a silent baseline. Initial warning/unhealthy state
+  queues an alert. Later warning/unhealthy changes queue alert transitions;
+  returning to healthy queues one recovery transition. Unchanged observations
+  do not create events.
+- The pending reader is bounded to 1–100 events and intentionally at-least-once.
+  Consumers must deduplicate using the supplied key and acknowledge only after
+  their own sink confirms receipt. Receipts and outbox events are append-only.
+- Deferred database constraints require each persisted nonzero state sequence
+  to have a matching outbox row. State updates must advance exactly one
+  sequence and cannot delete a monitor record.
+- DurableCertificateHealthMonitor is caller-scheduled and requires a bounded
+  request deadline for each inspection/persistence attempt. It starts no
+  thread, opens no listener, contacts no provider and does not configure a
+  production scheduler or delivery destination.
+
+The synthetic PostgreSQL tests use disposable schemas, opaque synthetic monitor
+handles and fake certificate-status snapshots. They cover restart recovery,
+stable sequences, duplicate observations, concurrent workers, pending reads,
+idempotent receipts, unknown receipts and append-only guards. No production
+certificate, credential, endpoint, station data, merge or deployment is used.
+
+This is a durable state/outbox boundary, not an external alerting guarantee.
+Consumers remain responsible for provider-side idempotency and retry; scheduler
+ownership, approved routing, retention, certificate inventory, provider
+integration, security review and operational UAT remain separate workstreams.
