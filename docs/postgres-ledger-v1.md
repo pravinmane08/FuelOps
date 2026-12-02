@@ -189,3 +189,41 @@ Without `FUELOPS_POSTGRES_DSN`, PostgreSQL tests are skipped; SQLite, web
 and mobile tests remain independent. No real station data or production
 credentials are used. Native API integration, PostgreSQL deployment,
 operational logging, security review and UAT remain outstanding.
+
+
+## Synthetic signed backup manifest and archive-byte verification
+
+The provider-neutral module backend/postgres/backup_integrity.py closes the
+archive-integrity gap left by the metadata-only retention planner. It consumes
+an already-open binary stream and does not open storage or contact a provider.
+
+- create_signed_backup_manifest() hashes the actual archive bytes with
+  SHA-256 in fixed 1 MiB chunks and records both the digest and exact byte
+  count. Empty streams and caller-configured size-limit overruns are rejected.
+- The manifest uses the same strict metadata fields as backup_policy.py,
+  including the opaque backup ID, UTC creation/recovery timestamps, region,
+  failure domain, encryption/key-reference attestations, WAL-contiguity
+  attestation and optional paired restore-test facts.
+- The envelope is versioned and uses Ed25519. The detached signature covers
+  the canonical manifest, algorithm, version and opaque signing-key ID.
+  Private-key material is never serialized into the envelope or returned.
+- verify_signed_backup_manifest() requires a caller-supplied trusted public-key
+  mapping, verifies the signature, then independently streams the supplied
+  artifact and compares its actual SHA-256 digest and byte count with the
+  signed manifest. It returns the manifest only after both checks pass.
+- The input stream is consumed from its current position but is not closed.
+  The default artifact limit is bounded to the signed 64-bit size range; the
+  caller may choose a lower limit. Fixed error codes omit paths, bytes, key
+  material and parser diagnostics.
+- Thirteen synthetic unit tests use in-memory archive bytes and ephemeral
+  Ed25519 keys. They cover valid signing, byte tampering, manifest/signature
+  tampering, unknown keys, strict fields, empty/non-binary streams, size
+  limits and stream ownership.
+
+This is a cryptographic integrity primitive, not a storage integration.
+Signing and verification keys remain caller-owned; no private key is persisted,
+no KMS or trust-discovery service is contacted, and no key rotation, archive
+encryption, upload/download, legal hold, retention deletion or backup schedule
+is implemented. The existing encrypted and key_ref fields remain attestations
+from a separately trusted storage adapter, not proof of KMS operation.
+Only synthetic bytes and ephemeral test keys are used.
