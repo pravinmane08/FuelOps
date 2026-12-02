@@ -119,3 +119,10 @@ operational hold check. The synthetic contract tests use ephemeral keys and
 synthetic metadata only:
 
     PYTHONPATH=backend python -m unittest postgres.test_backup_absence_attestation -v
+
+Signature parsing is strict: the verifier accepts only the canonical 86-character
+unpadded base64url encoding of a 64-byte Ed25519 signature. Invalid alphabet,
+non-canonical encodings and alternate padding forms fail closed before
+cryptographic verification. This avoids permissive decoder behavior where
+ignored characters could create multiple textual representations of the same
+signature.
