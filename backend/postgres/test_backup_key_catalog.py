@@ -6,6 +6,7 @@ import os
 import unittest
 import uuid
 
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 try:
@@ -180,7 +181,13 @@ class PostgresBackupKeyCatalogTests(unittest.TestCase):
             "FROM fuelops_backup_signing_key"
         ).fetchone()
         self.assertEqual(stored[0], KEY_ONE)
-        self.assertEqual(bytes(stored[1]), self.key_one.public_key().public_bytes_raw())
+        self.assertEqual(
+            bytes(stored[1]),
+            self.key_one.public_key().public_bytes(
+                encoding=serialization.Encoding.Raw,
+                format=serialization.PublicFormat.Raw,
+            ),
+        )
         self.assertEqual(stored[3], "staged")
         self.assertNotIn("private_key", self.catalog.snapshot(deadline=self.deadline()))
 
