@@ -153,6 +153,7 @@ class SyntheticBackupArchiveStore:
         if not self._staging.acquire(blocking=False):
             raise ValueError("backup_archive_staging_capacity_reached")
         reserved = self.max_artifact_bytes
+        reservation_acquired = False
         converted = False
         try:
             with self._lock:
@@ -162,6 +163,7 @@ class SyntheticBackupArchiveStore:
                 ):
                     raise ValueError("backup_archive_total_capacity_reached")
                 self._reserved_bytes += reserved
+                reservation_acquired = True
 
             payload = self._read_bounded(artifact_stream)
             envelope_bytes = _encode_envelope(envelope)
@@ -216,7 +218,7 @@ class SyntheticBackupArchiveStore:
                 converted = True
                 return self._snapshot(backup_id, record, status="stored")
         finally:
-            if not converted:
+            if reservation_acquired and not converted:
                 with self._lock:
                     self._reserved_bytes -= reserved
             self._staging.release()
