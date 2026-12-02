@@ -13,6 +13,9 @@ import math
 import os
 import re
 import subprocess
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.x509.oid import ExtendedKeyUsageOID
 
 
 _MAX_VALIDITY_WINDOW_SECONDS = 90 * 24 * 60 * 60
@@ -364,3 +367,263 @@ def inspect_client_ca_bundle(
         earliest_not_after_utc=earliest_expiry.isoformat().replace("+00:00", "Z"),
         seconds_until_earliest_expiry=seconds_until_expiry,
     )
+
+
+_MAX_CLIENT_CERTIFICATE_BYTES = 64 * 1024
+_MAX_CLIENT_CRL_BYTES = 1024 * 1024
+_MAX_CLIENT_CRL_WARNING_SECONDS = 7 * 24 * 60 * 60
+_CLIENT_CRL_PEM_PATTERN = re.compile(
+    rb"\A-----BEGIN X509 CRL-----\s+([A-Za-z0-9+/=\s]+?)\s+-----END X509 CRL-----\s*\Z",
+)
+
+
+@dataclass(frozen=True)
+class ClientCertificateRevocationSnapshot:
+    status: str
+    crl_last_update_utc: str
+    crl_next_update_utc: str
+    seconds_until_crl_expiry: int
+
+
+def _read_bounded_public_file(path, maximum_bytes, error_code):
+    try:
+        resolved = os.path.abspath(os.fspath(path))
+    except (TypeError, ValueError, OSError):
+        raise ValueError("metrics_certificate_path_invalid") from None
+    if not isinstance(resolved, str) or not resolved:
+        raise ValueError("metrics_certificate_path_invalid")
+    try:
+        with open(resolved, "rb") as stream:
+            data = stream.read(maximum_bytes + 1)
+    except (OSError, ValueError):
+        raise CertificateInspectionError(error_code) from None
+    if not data or len(data) > maximum_bytes:
+        raise CertificateInspectionError(error_code)
+    return data
+
+
+def _load_single_client_certificate(data):
+    try:
+        blocks = _client_ca_pem_blocks(data)
+        if len(blocks) != 1:
+            raise ValueError
+        return x509.load_pem_x509_certificate(blocks[0].encode("ascii"))
+    except (CertificateInspectionError, TypeError, ValueError):
+        raise CertificateInspectionError(
+            "metrics_client_revocation_inspection_failed",
+        ) from None
+
+
+def _load_client_ca_certificates(data):
+    try:
+        blocks = _client_ca_pem_blocks(data)
+        certificates = [
+            x509.load_pem_x509_certificate(block.encode("ascii"))
+            for block in blocks
+        ]
+    except (CertificateInspectionError, TypeError, ValueError):
+        raise CertificateInspectionError(
+            "metrics_client_revocation_inspection_failed",
+        ) from None
+    if not certificates:
+        raise CertificateInspectionError(
+            "metrics_client_revocation_inspection_failed",
+        )
+    return certificates
+
+
+def _load_single_client_crl(data):
+    normalized = data.strip()
+    match = _CLIENT_CRL_PEM_PATTERN.fullmatch(normalized)
+    if match is None:
+        raise CertificateInspectionError(
+            "metrics_client_revocation_inspection_failed",
+        )
+    try:
+        encoded = re.sub(rb"\s+", b"", match.group(1))
+        if not base64.b64decode(encoded, validate=True):
+            raise ValueError
+        return x509.load_pem_x509_crl(normalized)
+    except (TypeError, ValueError):
+        raise CertificateInspectionError(
+            "metrics_client_revocation_inspection_failed",
+        ) from None
+
+
+def _has_unsupported_critical_extension(extensions):
+    return any(
+        extension.critical and isinstance(extension.value, x509.UnrecognizedExtension)
+        for extension in extensions
+    )
+
+
+def _utc_text(value):
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def inspect_client_certificate_revocation(
+    client_certificate_file,
+    crl_file,
+    trust_bundle_file,
+    *,
+    now=None,
+    minimum_crl_validity_seconds=300,
+):
+    """Check one mTLS client certificate against a signed, current PEM CRL.
+
+    This is a network-independent, direct-issuer check. The certificate issuer
+    must be present exactly once in the configured CA bundle; that CA must be
+    current, assert CA:TRUE, permit keyCertSign and cRLSign, and directly verify
+    both the client certificate and CRL signatures. The client certificate
+    must be current and explicitly allow clientAuth. Delta and indirect CRLs
+    are rejected rather than partially interpreted.
+
+    Only bounded public certificate, CRL and CA-bundle bytes are read. No
+    private key, subject, issuer, serial, fingerprint, path, OCSP response or
+    network resource is returned or fetched. A good result means only that
+    this supplied CRL is current and does not list this certificate; it is
+    not full PKIX path validation or an OCSP check.
+    """
+    minimum = _bounded_integer(
+        minimum_crl_validity_seconds,
+        maximum=_MAX_CLIENT_CRL_WARNING_SECONDS,
+        code="metrics_certificate_validity_window_invalid",
+    )
+    current = _utc_now(now)
+
+    client_data = _read_bounded_public_file(
+        client_certificate_file,
+        _MAX_CLIENT_CERTIFICATE_BYTES,
+        "metrics_client_revocation_inspection_failed",
+    )
+    crl_data = _read_bounded_public_file(
+        crl_file,
+        _MAX_CLIENT_CRL_BYTES,
+        "metrics_client_revocation_inspection_failed",
+    )
+    trust_data = _read_bounded_public_file(
+        trust_bundle_file,
+        _MAX_CLIENT_CA_BUNDLE_BYTES,
+        "metrics_client_revocation_inspection_failed",
+    )
+
+    client = _load_single_client_certificate(client_data)
+    crl = _load_single_client_crl(crl_data)
+    authorities = _load_client_ca_certificates(trust_data)
+
+    def snapshot(status):
+        return ClientCertificateRevocationSnapshot(
+            status=status,
+            crl_last_update_utc=_utc_text(crl.last_update_utc),
+            crl_next_update_utc=_utc_text(crl.next_update_utc)
+            if crl.next_update_utc is not None else "",
+            seconds_until_crl_expiry=int(
+                (crl.next_update_utc - current).total_seconds()
+            ) if crl.next_update_utc is not None else 0,
+        )
+
+    if _has_unsupported_critical_extension(client.extensions):
+        return snapshot("client_certificate_critical_extension_unsupported")
+    if current < client.not_valid_before_utc:
+        return snapshot("client_certificate_not_yet_valid")
+    if current >= client.not_valid_after_utc:
+        return snapshot("client_certificate_expired")
+
+    try:
+        extended_usage = client.extensions.get_extension_for_class(
+            x509.ExtendedKeyUsage,
+        ).value
+    except x509.ExtensionNotFound:
+        return snapshot("client_auth_missing")
+    if ExtendedKeyUsageOID.CLIENT_AUTH not in extended_usage:
+        return snapshot("client_auth_missing")
+
+    matching_issuers = [
+        authority for authority in authorities
+        if authority.subject == client.issuer
+    ]
+    if not matching_issuers:
+        return snapshot("issuer_not_found")
+    if len(matching_issuers) != 1:
+        return snapshot("issuer_ambiguous")
+    issuer = matching_issuers[0]
+
+    if _has_unsupported_critical_extension(issuer.extensions):
+        return snapshot("issuer_critical_extension_unsupported")
+    try:
+        constraints = issuer.extensions.get_extension_for_class(
+            x509.BasicConstraints,
+        ).value
+    except x509.ExtensionNotFound:
+        return snapshot("issuer_not_ca")
+    if not constraints.ca:
+        return snapshot("issuer_not_ca")
+
+    try:
+        key_usage = issuer.extensions.get_extension_for_class(
+            x509.KeyUsage,
+        ).value
+    except x509.ExtensionNotFound:
+        return snapshot("issuer_key_usage_missing")
+    if not key_usage.key_cert_sign:
+        return snapshot("issuer_key_cert_sign_missing")
+    if not key_usage.crl_sign:
+        return snapshot("issuer_crl_sign_missing")
+    if current < issuer.not_valid_before_utc:
+        return snapshot("issuer_not_yet_valid")
+    if current >= issuer.not_valid_after_utc:
+        return snapshot("issuer_expired")
+
+    try:
+        client.verify_directly_issued_by(issuer)
+    except (InvalidSignature, UnsupportedAlgorithm, TypeError, ValueError):
+        return snapshot("client_certificate_signature_invalid")
+
+    if crl.issuer != issuer.subject:
+        return snapshot("crl_issuer_mismatch")
+    if _has_unsupported_critical_extension(crl.extensions):
+        return snapshot("crl_critical_extension_unsupported")
+    try:
+        crl.extensions.get_extension_for_class(x509.DeltaCRLIndicator)
+    except x509.ExtensionNotFound:
+        pass
+    else:
+        return snapshot("delta_crl_unsupported")
+
+    try:
+        issuing_point = crl.extensions.get_extension_for_class(
+            x509.IssuingDistributionPoint,
+        ).value
+    except x509.ExtensionNotFound:
+        issuing_point = None
+    if issuing_point is not None and (
+        issuing_point.indirect_crl
+        or issuing_point.only_contains_ca_certs
+        or issuing_point.only_contains_attribute_certs
+        or issuing_point.only_some_reasons is not None
+    ):
+        return snapshot("crl_scope_unsupported")
+
+    try:
+        signature_valid = crl.is_signature_valid(issuer.public_key())
+    except (InvalidSignature, UnsupportedAlgorithm, TypeError, ValueError):
+        signature_valid = False
+    if not signature_valid:
+        return snapshot("crl_signature_invalid")
+
+    last_update = crl.last_update_utc
+    next_update = crl.next_update_utc
+    if next_update is None:
+        return snapshot("crl_next_update_missing")
+    if next_update <= last_update:
+        return snapshot("crl_validity_invalid")
+    if current < last_update:
+        return snapshot("crl_not_yet_valid")
+    if current >= next_update:
+        return snapshot("crl_expired")
+
+    if crl.get_revoked_certificate_by_serial_number(client.serial_number) is not None:
+        return snapshot("revoked")
+    if int((next_update - current).total_seconds()) <= minimum:
+        return snapshot("crl_expiring_soon")
+    return snapshot("good")
