@@ -328,13 +328,17 @@ def inspect_client_ca_bundle(
         facts.append({
             "not_before": not_before,
             "not_after": not_after,
-            "is_ca": any(
-                part.strip() == "CA:TRUE"
-                for part in basic_constraints.split(",")
-            ),
-            "can_sign_certificates": any(
-                part.strip() in ("Certificate Sign", "keyCertSign")
-                for part in key_usage.split(",")
+            "is_ca": "CA:TRUE" in {
+                token.strip()
+                for line in basic_constraints.splitlines()
+                for token in line.split(",")
+            },
+            "can_sign_certificates": bool(
+                {"Certificate Sign", "keyCertSign"} & {
+                    token.strip()
+                    for line in key_usage.splitlines()
+                    for token in line.split(",")
+                }
             ),
         })
 
