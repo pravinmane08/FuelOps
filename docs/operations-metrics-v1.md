@@ -785,3 +785,44 @@ concurrency limits, approved alert routing, certificate inventory/retention,
 provider idempotency, security review and operational UAT. Tests use fake
 monitors, a fake monotonic deadline and an in-memory consumer only; no
 certificate, endpoint, provider, credential or live station data is used.
+
+
+## Persistent certificate-monitor inventory and retention metadata (opt-in)
+
+Migration 0017 adds a PostgreSQL inventory for synthetic certificate monitors.
+The module backend/postgres/certificate_inventory.py exposes
+SyntheticCertificateMonitorInventory as a caller-owned registry and due-work
+lease contract.
+
+- Registration accepts only an opaque monitor handle, one of the fixed
+  inspection kinds (server_tls, client_ca_bundle, client_certificate), a
+  30-second–24-hour interval and a 1–365 day retention policy.
+- Exact duplicate registration is idempotent; conflicting reuse of a handle
+  fails closed. Policy changes advance a revision and are rejected while a
+  worker holds a live lease.
+- claim_due() leases at most 128 due monitors using FOR UPDATE SKIP LOCKED.
+  Leases are 5–600 seconds, carry a generation and random token, and expired
+  leases can be reclaimed without allowing the previous worker to complete.
+- complete() requires the current token/generation. Success schedules the
+  next inspection using the configured interval; failure accepts only a
+  bounded 1–3600 second retry delay. Disabling a monitor invalidates any
+  outstanding lease; re-enabling makes it due immediately.
+- Inventory rows are tombstoned rather than deleted. An append-only metadata
+  event records registration, policy revisions, enable/disable, claim,
+  reclaim, completion and retry scheduling. Events contain no actor, tenant,
+  endpoint, certificate identity, serial, fingerprint, PEM, private key or
+  provider response.
+- retention_days is policy metadata for the host's handling of any external
+  certificate artefacts. The registry itself stores no certificate artefacts
+  and does not delete inventory or append-only audit events. Production
+  archival, legal retention and purge schedules require separate approval.
+- The module starts no scheduler, thread, network client, inspector or alert
+  provider. A host must explicitly claim due rows, map each fixed inspection
+  kind to a trusted inspector, and complete the lease with the exact token and
+  generation. Only synthetic monitor handles and disposable PostgreSQL schemas
+  are used in tests.
+
+This closes the persistent inventory/registration and bounded due-work lease
+contract. It does not establish production certificate issuance, inventory
+discovery, external artefact retention, archival, automated rotation or service
+readiness.
