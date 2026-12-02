@@ -249,6 +249,37 @@ class BackupArchiveStoreTests(unittest.TestCase):
             )
         self.assertNotIn(BACKUP_TWO, self.catalog.references)
 
+    def test_total_byte_capacity_is_enforced_before_catalog_reference_creation(self):
+        bounded = SyntheticBackupArchiveStore(
+            self.catalog, max_artifact_bytes=5, max_total_bytes=5,
+        )
+        first = create_signed_backup_manifest(
+            io.BytesIO(b"12345"),
+            metadata(BACKUP_ONE),
+            signing_key=self.private_key,
+            signing_key_id=self.key_id,
+        )
+        bounded.put_archive(
+            io.BytesIO(b"12345"),
+            first,
+            retained_until=RETAINED_UNTIL,
+            deadline=self.deadline,
+        )
+        second = create_signed_backup_manifest(
+            io.BytesIO(b"x"),
+            metadata(BACKUP_TWO),
+            signing_key=self.private_key,
+            signing_key_id=self.key_id,
+        )
+        with self.assertRaisesRegex(ValueError, "total_capacity_reached"):
+            bounded.put_archive(
+                io.BytesIO(b"x"),
+                second,
+                retained_until=RETAINED_UNTIL,
+                deadline=self.deadline,
+            )
+        self.assertNotIn(BACKUP_TWO, self.catalog.references)
+
     def test_concurrent_exact_replays_create_one_immutable_object(self):
         envelope = self.sign()
 
