@@ -49,7 +49,20 @@ def _run_docker(args, *, timeout=30, check=True):
     except Exception:
         raise RuntimeError("pitr_docker_command_failed") from None
     if check and result.returncode != 0:
-        raise RuntimeError("pitr_docker_command_failed")
+        error_text = (result.stderr or "").lower()
+        if "password authentication failed" in error_text:
+            category = "authentication"
+        elif "permission denied" in error_text:
+            category = "permission"
+        elif "connection refused" in error_text:
+            category = "connection"
+        elif "does not exist" in error_text or "no such container" in error_text:
+            category = "missing_resource"
+        elif "no space left" in error_text:
+            category = "capacity"
+        else:
+            category = "other"
+        raise RuntimeError("pitr_docker_command_failed_" + category)
     return result
 
 
@@ -270,9 +283,11 @@ def run_pitr_drill(*, enabled):
                 "COALESCE(last_archived_wal, '') FROM pg_stat_archiver"
             )
             print("pitr_stage=archive_baseline", flush=True)
-            baseline_count, _ = _parse_archive_state(
-                _sql(source, _SOURCE_PORT, password, archive_query)
-            )
+            print("pitr_stage=archive_state_read", flush=True)
+            archive_state = _sql(source, _SOURCE_PORT, password, archive_query)
+            print("pitr_stage=archive_state_received", flush=True)
+            baseline_count, _ = _parse_archive_state(archive_state)
+            print("pitr_stage=archive_state_parsed", flush=True)
 
             print("pitr_stage=create_probe", flush=True)
             _sql(
@@ -356,6 +371,11 @@ def run_pitr_drill(*, enabled):
 def main():
     try:
         result = run_pitr_drill(enabled=os.environ.get("FUELOPS_PITR_DRILL"))
+    except RuntimeError as error:
+        reason = str(error)
+        if reason.startswith("pitr_") and reason.isascii() and len(reason) <= 80:
+            raise SystemExit(reason) from None
+        raise SystemExit("synthetic_pitr_drill_failed") from None
     except Exception:
         raise SystemExit("synthetic_pitr_drill_failed") from None
     print(json.dumps(result, sort_keys=True))
