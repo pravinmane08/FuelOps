@@ -60,6 +60,40 @@ verified backup is an incident-recovery action requiring a separately
 reviewed procedure. This reference does not perform production rollout,
 backup, restore, or deployment.
 
+## Synthetic backup and restore drill (CI only)
+
+The PostgreSQL CI job now runs `backend/postgres/backup_restore_drill.py`
+after the migration/concurrency suite. It requires the explicit
+`FUELOPS_BACKUP_RESTORE_DRILL=1` opt-in and accepts only the documented
+loopback test DSN `postgresql://fuelops_test:...@localhost:5432/fuelops_test`.
+Remote hosts, other database/user names, nonstandard ports and DSN query
+options are rejected before a connection is opened.
+
+The drill applies every checksum-pinned migration to a fresh synthetic schema,
+seeds synthetic shift, movement, correction, approval and certificate-inventory
+facts, then creates a temporary custom-format archive with PostgreSQL 16
+`pg_dump`. It restores that archive into a separately created temporary
+PostgreSQL 16 database and verifies:
+
+- migration history is current and every stored checksum matches;
+- every restored base-table row matches the source snapshot;
+- indexes, constraints, trigger definitions and function definitions match;
+- the append-only movement trigger still rejects updates; and
+- an identity sequence continues above the restored maximum ID.
+
+The dump file is held in a temporary directory and removed after the drill.
+The source schema and restore database are dropped in cleanup. The command
+prints only aggregate counts and pass/fail markers; subprocess diagnostics,
+DSNs and passwords are never emitted. The unit tests exercise the local-DSN
+guard and explicit opt-in without requiring PostgreSQL.
+
+This validates the repository's synthetic schema backup/restore path only.
+It is not a production backup schedule, off-site retention policy, encryption
+key-management plan, point-in-time recovery guarantee or incident-recovery
+approval. Production backup retention, access controls, restore objectives,
+cross-region copies and recurring restore rehearsals still require separate
+review and UAT.
+
 ## Synthetic verification
 
 CI provisions an ephemeral PostgreSQL 16 service with synthetic test-only
