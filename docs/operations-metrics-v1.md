@@ -826,3 +826,58 @@ This closes the persistent inventory/registration and bounded due-work lease
 contract. It does not establish production certificate issuance, inventory
 discovery, external artefact retention, archival, automated rotation or service
 readiness.
+
+
+
+## Inventory-backed certificate-health cycle (opt-in)
+
+The module `backend/postgres/certificate_health_cycle.py` now provides
+`InventoryCertificateHealthCycle`, which connects migration 0017's
+persistent due-work inventory to the durable certificate monitor and the
+existing leased transition consumer.
+
+- The host constructs the inventory, a trusted `monitor_factory`, and the
+  existing delivery consumer, then calls `run_once(deadline=...)` from its
+  own scheduler. Construction is inert; no thread, timer, listener, inspector
+  or provider is started.
+- One shared monotonic deadline covers inventory claim, monitor execution,
+  lease completion and the delivery batch. A cycle claims at most 128 due
+  inventory rows using the inventory's PostgreSQL `SKIP LOCKED` lease.
+- Each claim is validated against an exact fixed schema, including the opaque
+  monitor handle, one of the three allowlisted inspection kinds, bounded
+  interval/retention/revision/generation values and a canonical random lease
+  token. Duplicate or malformed claims fail closed before invoking a factory.
+- The host-supplied factory receives only `monitor_id`,
+  `inspection_kind` and `interval_seconds`; the lease token is never passed
+  to it. It must return a fresh `DurableCertificateHealthMonitor` configured
+  with the same opaque handle, the trusted inspector selected for the fixed
+  kind, and the durable transition outbox.
+- A successfully persisted observation completes the exact inventory lease
+  with its token and generation. A monitor/factory error, skipped or malformed
+  result, or persistence failure schedules the configured bounded retry.
+  Expired/replaced leases are reported as lease-lost and are never treated as
+  completed. If a process stops after claiming but before completion, the
+  inventory lease expires and another host invocation can reclaim it.
+- After processing the claimed batch, the cycle invokes the existing delivery
+  consumer once with a bounded 1–100 event limit. Delivery receipts, provider
+  idempotency and dead-letter behavior remain owned by the existing consumer
+  and queue; this coordinator does not duplicate those policies.
+- The result contains aggregate counts and a fixed failure stage only. It
+  exposes no monitor handles, lease tokens, certificate metadata, inspector
+  exceptions or provider response bodies. `close()` rejects new cycles while
+  allowing an in-flight synchronous cycle to finish.
+
+The coordinator bounds inventory batches to 1–128, worker leases to 5–600
+seconds and retry delays to 1–3600 seconds. The host remains responsible for
+scheduler cadence, resource ownership, the trusted kind-to-inspector mapping,
+and shutdown ordering. This is an explicit one-shot scheduler integration
+contract, not an automatically running service or production certificate
+controller.
+
+Synthetic unit tests cover claim validation, kind mapping, successful
+completion, persistence retry, inspection failure, factory failure, lease loss,
+concurrent-cycle rejection and shutdown. PostgreSQL integration tests use
+disposable schemas to verify that a claimed monitor is inspected and its lease
+completed, and that failed persistence releases the lease into a bounded
+retry schedule. No production certificate, endpoint, provider, credential or
+live station data is used.
