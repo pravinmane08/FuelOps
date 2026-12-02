@@ -380,3 +380,34 @@ The synthetic tests generate temporary RSA certificates for healthy, expiring,
 SAN-mismatch and client-only-EKU cases, and use an injected clock to exercise
 expired and not-yet-valid states. No real certificate, key, path, provider,
 production endpoint or monitoring target is committed.
+
+
+## Dedicated client-CA bundle health inspection (opt-in)
+
+The mTLS server trust bundle has a separate read-only inspector in
+backend/postgres/certificate_health.py: inspect_client_ca_bundle().
+
+- Accepts one to eight PEM certificates and at most 1 MiB of file content.
+  Non-certificate material, duplicate DER certificates, malformed PEM and
+  oversized bundles fail closed before any status is returned.
+- Inspects every certificate independently with OpenSSL using a bounded
+  command timeout. It reads public certificate material only; no private key
+  is opened or returned.
+- Requires every member to assert Basic Constraints CA:TRUE and Key Usage
+  Certificate Sign. A server/client leaf certificate or a CA that cannot sign
+  certificates is not considered a healthy client trust anchor.
+- The aggregate status is unhealthy if any member is expired, not yet valid,
+  lacks the CA constraint or lacks keyCertSign. Otherwise the earliest
+  notAfter controls the expiring-soon warning window (seven days by default,
+  bounded to 90 days).
+- The returned snapshot contains only status, certificate count, earliest
+  expiry in UTC and seconds until that expiry. It does not disclose subjects,
+  issuers, serials, fingerprints, file paths, PEM contents or OpenSSL output.
+
+This is an explicit inspection function, not a watcher or controller. It does
+not validate certificate-chain relationships, CRL/OCSP revocation, client
+inventory, key strength, certificate issuance, trust-bundle distribution or
+rotation. The caller must schedule inspection and route a low-cardinality
+status through the separately reviewed security/operations alert path. The
+synthetic tests use temporary CA/non-CA certificates and never contact a
+network endpoint or real identity provider.

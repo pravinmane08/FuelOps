@@ -6,6 +6,7 @@ through an approved alert path. It never reads private keys, reloads a listener,
 or starts a background thread.
 """
 from dataclasses import dataclass
+import base64
 from datetime import datetime, timezone
 import ipaddress
 import math
@@ -179,4 +180,180 @@ def inspect_server_certificate(
         not_before_utc=not_before.isoformat().replace("+00:00", "Z"),
         not_after_utc=not_after.isoformat().replace("+00:00", "Z"),
         seconds_until_expiry=seconds_until_expiry,
+    )
+
+
+_MAX_CLIENT_CA_BUNDLE_BYTES = 1024 * 1024
+_MAX_CLIENT_CA_CERTIFICATES = 8
+_CLIENT_CA_PEM_PATTERN = re.compile(
+    rb"-----BEGIN CERTIFICATE-----\s+([A-Za-z0-9+/=\s]+?)\s+-----END CERTIFICATE-----",
+)
+
+
+@dataclass(frozen=True)
+class CertificateBundleHealthSnapshot:
+    status: str
+    certificate_count: int
+    earliest_not_after_utc: str
+    seconds_until_earliest_expiry: int
+
+
+def _client_ca_pem_blocks(data):
+    if not isinstance(data, bytes) or not data or len(data) > _MAX_CLIENT_CA_BUNDLE_BYTES:
+        raise CertificateInspectionError("metrics_client_ca_inspection_failed")
+
+    blocks = []
+    seen_der = set()
+    cursor = 0
+    for match in _CLIENT_CA_PEM_PATTERN.finditer(data):
+        if data[cursor:match.start()].strip():
+            raise CertificateInspectionError("metrics_client_ca_inspection_failed")
+        encoded = re.sub(rb"\s+", b"", match.group(1))
+        try:
+            der = base64.b64decode(encoded, validate=True)
+        except Exception:
+            raise CertificateInspectionError(
+                "metrics_client_ca_inspection_failed",
+            ) from None
+        if not der or der in seen_der:
+            raise CertificateInspectionError("metrics_client_ca_inspection_failed")
+        seen_der.add(der)
+        blocks.append(match.group(0).decode("ascii"))
+        cursor = match.end()
+        if len(blocks) > _MAX_CLIENT_CA_CERTIFICATES:
+            raise CertificateInspectionError("metrics_client_ca_inspection_failed")
+
+    if not blocks or data[cursor:].strip():
+        raise CertificateInspectionError("metrics_client_ca_inspection_failed")
+    return blocks
+
+
+def inspect_client_ca_bundle(
+    certificate_bundle_file,
+    *,
+    minimum_validity_seconds=7 * 24 * 60 * 60,
+    now=None,
+    timeout_seconds=2.0,
+):
+    """Inspect a bounded PEM client-CA bundle without reading private keys.
+
+    Every certificate must be currently valid, explicitly assert CA:TRUE and
+    permit keyCertSign. The bundle is unhealthy if any member is expired,
+    not-yet-valid, not a CA, missing keyCertSign, or within the expiry warning
+    window. The snapshot contains only a count and earliest expiry metadata.
+    It does not validate chain relationships or revocation.
+    """
+    minimum = _bounded_integer(
+        minimum_validity_seconds,
+        maximum=_MAX_VALIDITY_WINDOW_SECONDS,
+        code="metrics_certificate_validity_window_invalid",
+    )
+    timeout = _bounded_timeout(timeout_seconds)
+    current = _utc_now(now)
+
+    try:
+        path = os.path.abspath(os.fspath(certificate_bundle_file))
+    except (TypeError, ValueError, OSError):
+        raise ValueError("metrics_certificate_path_invalid") from None
+    if not isinstance(path, str) or not path:
+        raise ValueError("metrics_certificate_path_invalid")
+
+    try:
+        with open(path, "rb") as stream:
+            bundle = stream.read(_MAX_CLIENT_CA_BUNDLE_BYTES + 1)
+    except (OSError, ValueError):
+        raise CertificateInspectionError(
+            "metrics_client_ca_inspection_failed",
+        ) from None
+
+    blocks = _client_ca_pem_blocks(bundle)
+    facts = []
+    for pem in blocks:
+        try:
+            result = subprocess.run(
+                [
+                    "openssl", "x509", "-noout", "-startdate", "-enddate",
+                    "-ext", "basicConstraints,keyUsage",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="ascii",
+                errors="replace",
+                input=pem,
+                timeout=timeout,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            raise CertificateInspectionError(
+                "metrics_client_ca_inspection_failed",
+            ) from None
+
+        if result.returncode != 0 or not isinstance(result.stdout, str):
+            raise CertificateInspectionError(
+                "metrics_client_ca_inspection_failed",
+            ) from None
+
+        date_values = {}
+        for line in result.stdout.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("notBefore="):
+                if "not_before" in date_values:
+                    raise CertificateInspectionError(
+                        "metrics_client_ca_inspection_failed",
+                    ) from None
+                date_values["not_before"] = stripped.split("=", 1)[1]
+            elif stripped.startswith("notAfter="):
+                if "not_after" in date_values:
+                    raise CertificateInspectionError(
+                        "metrics_client_ca_inspection_failed",
+                    ) from None
+                date_values["not_after"] = stripped.split("=", 1)[1]
+
+        if set(date_values) != {"not_before", "not_after"}:
+            raise CertificateInspectionError(
+                "metrics_client_ca_inspection_failed",
+            ) from None
+
+        not_before = _parse_openssl_date(date_values["not_before"])
+        not_after = _parse_openssl_date(date_values["not_after"])
+        if not_after <= not_before:
+            raise CertificateInspectionError(
+                "metrics_client_ca_inspection_failed",
+            ) from None
+
+        basic_constraints = _extension_section(
+            result.stdout, "Basic Constraints",
+        )
+        key_usage = _extension_section(result.stdout, "Key Usage")
+        facts.append({
+            "not_before": not_before,
+            "not_after": not_after,
+            "is_ca": bool(re.search(r"(?<!\\w)CA:TRUE(?!\\w)", basic_constraints)),
+            "can_sign_certificates": bool(re.search(
+                r"(?<!\\w)(?:Certificate Sign|keyCertSign)(?!\\w)",
+                key_usage,
+            )),
+        })
+
+    earliest_expiry = min(item["not_after"] for item in facts)
+    seconds_until_expiry = int((earliest_expiry - current).total_seconds())
+
+    if any(item["not_after"] <= current for item in facts):
+        status = "expired"
+    elif any(item["not_before"] > current for item in facts):
+        status = "not_yet_valid"
+    elif any(not item["is_ca"] for item in facts):
+        status = "ca_constraint_missing"
+    elif any(not item["can_sign_certificates"] for item in facts):
+        status = "key_cert_sign_missing"
+    elif seconds_until_expiry <= minimum:
+        status = "expiring_soon"
+    else:
+        status = "healthy"
+
+    return CertificateBundleHealthSnapshot(
+        status=status,
+        certificate_count=len(facts),
+        earliest_not_after_utc=earliest_expiry.isoformat().replace("+00:00", "Z"),
+        seconds_until_earliest_expiry=seconds_until_expiry,
     )
