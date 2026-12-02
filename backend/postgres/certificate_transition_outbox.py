@@ -74,6 +74,12 @@ ACK_EXISTS_SQL = """
      WHERE o.monitor_id = %s AND o.sequence = %s
        AND o.idempotency_key = %s
 """
+ENTRY_EXISTS_SQL = """
+    SELECT 1
+      FROM fuelops_certificate_health_transition_outbox
+     WHERE monitor_id = %s AND sequence = %s
+       AND idempotency_key = %s
+"""
 LEASE_COMPLETE_SQL = """
     UPDATE fuelops_certificate_health_transition_retry_state AS s
        SET completed_at = transaction_timestamp(),
@@ -341,7 +347,14 @@ class SyntheticCertificateHealthTransitionOutbox:
                             return False
                         if prior_receipt is not None:
                             raise ValueError("certificate_health_receipt_result_invalid")
-                        raise ValueError("certificate_health_lease_required")
+                        existing = connection.execute(
+                            ENTRY_EXISTS_SQL, key,
+                        ).fetchone()
+                        if existing == (1,):
+                            raise ValueError("certificate_health_lease_required")
+                        if existing is not None:
+                            raise ValueError("certificate_health_receipt_result_invalid")
+                        raise ValueError("unknown_certificate_health_transition")
                 row = connection.execute(ACK_SQL, key).fetchone()
                 if row is not None:
                     if row != (entry["monitor"], entry["sequence"]):
