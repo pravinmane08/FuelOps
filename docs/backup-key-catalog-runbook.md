@@ -55,3 +55,41 @@ registered and activated explicitly.
 - Do not revoke a verify-only key merely because its retention timestamp has
   elapsed. First establish that the archive is actually absent and that no
   legal or operational hold remains.
+
+ 
+## Synthetic archive-store adapter
+
+`postgres.backup_archive_store.SyntheticBackupArchiveStore` exercises the
+archive put/retrieve boundary against the signing-key catalog. It is an
+in-memory contract only; it is not a durable storage provider.
+
+- `put_archive` reads a caller-owned binary stream with a 32 MiB default
+  limit (64 MiB maximum), then asks the catalog to verify the signed envelope
+  against the actual bytes and persist the manifest/key reference before the
+  object becomes visible.
+- Backup IDs are immutable. An exact replay is idempotent; a different
+  envelope or archive for an existing ID is rejected.
+- The default object count is 128. Capacity is checked before a catalog
+  reference is created.
+- `get_archive` loads the catalog's current active and verify-only public
+  keys, verifies the Ed25519 signature, re-hashes the stored bytes and checks
+  the requested backup ID before returning the archive.
+- Revoked or otherwise untrusted signing keys fail retrieval closed. Historical
+  archives remain verifiable after normal key rotation while their key stays
+  in the catalog trust set.
+- The inventory snapshot exposes only backup ID, key ID, SHA-256 and byte
+  count. It does not return archive bytes or detached signatures.
+
+The adapter has no filesystem, network, cloud SDK, encryption, delete or
+retention-enforcement operation. It does not attest archive absence and
+cannot release a catalog reference. Those actions remain behind a separately
+reviewed storage inventory and authorization boundary.
+
+Run the driver-independent contracts:
+
+    PYTHONPATH=backend python -m unittest postgres.test_backup_archive_store -v
+
+The same test module includes a PostgreSQL 16 integration test that stores
+and retrieves a synthetic archive across signing-key rotation when
+`FUELOPS_POSTGRES_DSN` points to a disposable database. No production
+archives, credentials or storage endpoints are used.
