@@ -892,7 +892,7 @@ def inspect_client_certificate_chain(
     return _client_chain_snapshot(status, chain, current)
 
 
-_MAX_CLIENT_CRL_BUNDLE_COUNT = 8
+_MAX_CLIENT_CRL_BUNDLE_COUNT = _MAX_CHAIN_DEPTH + 1
 _CLIENT_CRL_PEM_BLOCK_PATTERN = re.compile(
     rb"-----BEGIN X509 CRL-----\s+([A-Za-z0-9+/=\s]+?)\s+-----END X509 CRL-----",
 )

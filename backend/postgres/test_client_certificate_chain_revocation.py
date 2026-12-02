@@ -482,6 +482,32 @@ class ClientCertificateChainRevocationTests(unittest.TestCase):
                 now=self.now,
             )
 
+    def test_crl_bundle_limit_covers_the_maximum_supported_path(self):
+        variants = [
+            self.make_crl(
+                self.intermediate,
+                self.intermediate_key,
+                next_update=self.now + timedelta(hours=index + 1),
+            )
+            for index in range(8)
+        ]
+        nine_crls = [*variants, self.root_crl]
+        self.assertEqual(
+            self.inspect(crls=nine_crls).status,
+            "crl_ambiguous",
+        )
+
+        tenth = self.make_crl(
+            self.intermediate,
+            self.intermediate_key,
+            next_update=self.now + timedelta(hours=20),
+        )
+        with self.assertRaisesRegex(
+            CertificateInspectionError,
+            "metrics_client_chain_revocation_inspection_failed",
+        ):
+            self.inspect(crls=[*variants, tenth, self.root_crl])
+
     def test_direct_trust_anchor_chain_uses_one_root_crl(self):
         _, direct_client = self.make_client(
             self.root_ca, self.root_key, serial=9010,

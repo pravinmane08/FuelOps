@@ -517,7 +517,8 @@ offline PKIX client-authentication path builder and key-strength policy with
 CRL checks for every certificate below the configured trust anchor.
 
 - Accepts one client leaf, one-to-eight trust anchors, an optional one-to-eight
-  intermediate bundle, and a PEM bundle containing one-to-eight full CRLs.
+  intermediate bundle, and a PEM bundle containing one-to-nine full CRLs (one per possible issuer
+  for the configured maximum of eight intermediate certificates).
   Each input remains bounded to 64 KiB for the leaf and 1 MiB for each bundle.
   Malformed PEM, duplicate DER CRLs, extra non-PEM material and oversized
   inputs fail with one generic inspection error.
