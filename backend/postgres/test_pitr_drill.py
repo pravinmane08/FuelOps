@@ -23,11 +23,11 @@ class PointInTimeRecoveryDrillTests(unittest.TestCase):
     def test_parses_archiver_state(self):
         self.assertEqual(
             _parse_archive_state("7|00000001000000000000000A"),
-            (7, True),
+            (7, "00000001000000000000000A"),
         )
 
     def test_parses_empty_archive_state(self):
-        self.assertEqual(_parse_archive_state("0|"), (0, False))
+        self.assertEqual(_parse_archive_state("0|"), (0, ""))
 
     def test_rejects_malformed_archiver_state(self):
         for value in (None, "", "wal", "x|00000001000000000000000A",

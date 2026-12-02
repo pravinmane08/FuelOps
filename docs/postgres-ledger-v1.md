@@ -105,12 +105,15 @@ archive and physical base backup live under one temporary directory.
 
 The drill takes a physical base backup before creating a synthetic probe
 table, inserts one marker, creates a named restore point, then inserts a
-second marker and forces WAL archival. It restores the base backup with the
-archived WAL, stops just before the named restore-point record, promotes the
-recovered instance, and verifies that the pre-target marker exists while the
-post-target marker does not. Containers and temporary files are removed in
-a finally cleanup path. Output contains aggregate verification facts only;
-Docker diagnostics, passwords and filesystem paths are not printed.
+second marker. It records the WAL segment containing the post-target commit,
+forces WAL archival, and waits until that exact segment or a later segment is
+confirmed archived. It restores the base backup with the archived WAL, stops
+just before the named restore-point record, promotes the recovered instance,
+and verifies that the pre-target marker exists while the post-target marker
+does not. Containers and temporary files are removed in a finally cleanup
+path; a short-lived root helper restores host ownership of temporary files.
+Output contains aggregate verification facts only; Docker diagnostics,
+passwords and filesystem paths are not printed.
 
 This is a deterministic CI test of PostgreSQL 16 named-restore-point replay.
 It is not continuous WAL coverage, a production RPO/RTO claim, off-site or

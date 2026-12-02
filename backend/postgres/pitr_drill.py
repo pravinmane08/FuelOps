@@ -83,18 +83,30 @@ def _wait_ready(container, port, *, timeout=_READY_SECONDS):
     raise RuntimeError("pitr_database_ready_timeout")
 
 
+def _is_wal_name(value):
+    return (
+        isinstance(value, str)
+        and len(value) == 24
+        and all(ch in "0123456789ABCDEF" for ch in value)
+    )
+
+
 def _parse_archive_state(value):
     if not isinstance(value, str) or "|" not in value or len(value) > 96:
         raise RuntimeError("pitr_archive_state_invalid")
     count, wal_name = value.split("|", 1)
     if not count.isdigit() or len(count) > 12:
         raise RuntimeError("pitr_archive_state_invalid")
-    if wal_name and (len(wal_name) != 24 or any(ch not in "0123456789ABCDEF" for ch in wal_name)):
+    if wal_name and not _is_wal_name(wal_name):
         raise RuntimeError("pitr_archive_state_invalid")
-    return int(count), bool(wal_name)
+    return int(count), wal_name
 
 
-def _wait_for_archive(container, password, previous_count, *, timeout=_ARCHIVE_SECONDS):
+def _wait_for_archive(
+    container, password, previous_count, target_wal, *, timeout=_ARCHIVE_SECONDS
+):
+    if not _is_wal_name(target_wal):
+        raise RuntimeError("pitr_target_wal_invalid")
     deadline = time.monotonic() + timeout
     query = (
         "SELECT archived_count::text || '|' || "
@@ -102,7 +114,7 @@ def _wait_for_archive(container, password, previous_count, *, timeout=_ARCHIVE_S
     )
     while time.monotonic() < deadline:
         state = _parse_archive_state(_sql(container, _SOURCE_PORT, password, query))
-        if state[0] > previous_count and state[1]:
+        if state[0] > previous_count and state[1] and state[1] >= target_wal:
             return state[0] - previous_count
         time.sleep(0.5)
     raise RuntimeError("pitr_wal_archive_timeout")
@@ -273,8 +285,14 @@ def run_pitr_drill(*, enabled):
                 source, _SOURCE_PORT, password,
                 "INSERT INTO pitr_probe(marker) VALUES ('after_restore_point')",
             )
+            target_wal = _sql(
+                source, _SOURCE_PORT, password,
+                "SELECT pg_walfile_name(pg_current_wal_lsn())",
+            )
             _sql(source, _SOURCE_PORT, password, "SELECT pg_switch_wal()")
-            archived_segments = _wait_for_archive(source, password, baseline_count)
+            archived_segments = _wait_for_archive(
+                source, password, baseline_count, target_wal
+            )
 
             _configure_recovery(source, workdir)
             _run_docker(["stop", "--time", "5", source], timeout=15)
@@ -305,6 +323,17 @@ def run_pitr_drill(*, enabled):
         finally:
             for name in containers:
                 _run_docker(["rm", "--force", name], timeout=20, check=False)
+            if hasattr(os, "getuid") and hasattr(os, "getgid"):
+                _run_docker(
+                    [
+                        "run", "--rm", "--pull=never", "--network", "none",
+                        "--user", "0", "--volume", str(workdir) + ":/work",
+                        _IMAGE, "chown", "-R",
+                        str(os.getuid()) + ":" + str(os.getgid()), "/work",
+                    ],
+                    timeout=30,
+                    check=False,
+                )
 
 
 def main():
