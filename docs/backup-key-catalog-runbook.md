@@ -64,7 +64,8 @@ archive put/retrieve boundary against the signing-key catalog. It is an
 in-memory contract only; it is not a durable storage provider.
 
 - `put_archive` reads a caller-owned binary stream with a 32 MiB default
-  limit (64 MiB maximum), then asks the catalog to verify the signed envelope
+  limit (64 MiB maximum per object, 64 MiB default aggregate and 256 MiB
+  aggregate maximum), then asks the catalog to verify the signed envelope
   against the actual bytes and persist the manifest/key reference before the
   object becomes visible.
 - Backup IDs are immutable. An exact replay is idempotent; a different
