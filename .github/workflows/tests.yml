@@ -26,6 +26,14 @@ jobs:
         env:
           PYTHONPATH: backend
         run: python -m unittest postgres.test_backup_key_catalog -v
+      - name: Run synthetic backup archive store contracts
+        env:
+          PYTHONPATH: backend
+        run: python -m unittest postgres.test_backup_archive_store -v
+      - name: Run signed archive-absence attestation contracts
+        env:
+          PYTHONPATH: backend
+        run: python -m unittest postgres.test_backup_absence_attestation -v
       - name: Run backend tests
         run: python -m unittest discover -s backend -p 'test_*.py' -v
   postgres:
