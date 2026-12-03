@@ -85,7 +85,7 @@ class PostgresNonceConcurrencyTests(unittest.TestCase):
             conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
             conn.execute(
                 """INSERT INTO fuelops_archive_attestation_nonces (nonce_sha256, expires_at)
-                   SELECT md5('synthetic-expired-' || n::text),
+                   SELECT repeat('0', 32) || md5('synthetic-expired-' || n::text),
                           clock_timestamp() - interval '1 minute'
                    FROM generate_series(1, 505) AS n"""
             )
