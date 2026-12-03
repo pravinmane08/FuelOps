@@ -23,7 +23,7 @@ class ArchiveNonceRuntimeGrantIntegrationTests(unittest.TestCase):
             conn.execute((root / "migrations/0019_archive_attestation_nonces.sql").read_text())
             conn.execute((root / "migrations/0020_archive_nonce_cleanup_function.sql").read_text())
             grant_sql = (root / "ops/archive_nonce_runtime_grants.sql").read_text()
-            grant_sql = "\n".join(line for line in grant_sql.splitlines() if not line.lstrip().startswith("\\"))
+            grant_sql = "\\n".join(line for line in grant_sql.splitlines() if not line.lstrip().startswith("\\\\"))
             grant_sql = grant_sql.replace(':"app_role"', '"' + cls.role + '"')
             conn.execute(grant_sql)
             conn.execute("DELETE FROM public.fuelops_archive_attestation_nonces")
@@ -48,6 +48,8 @@ class ArchiveNonceRuntimeGrantIntegrationTests(unittest.TestCase):
                    FROM generate_series(1, 501) AS n"""
             )
 
+        # Commit the permitted operations before testing denied privileges:
+        # rollback after a permission error must not undo the successful cleanup.
         with psycopg.connect(self.dsn) as conn:
             conn.execute("SET ROLE " + self.role)
             inserted = conn.execute(
@@ -60,9 +62,13 @@ class ArchiveNonceRuntimeGrantIntegrationTests(unittest.TestCase):
             self.assertEqual(conn.execute(
                 "SELECT public.fuelops_cleanup_expired_archive_nonces(%s)", (500,)
             ).fetchone()[0], 500)
+            conn.commit()
+
+            conn.execute("SET ROLE " + self.role)
             with self.assertRaises(psycopg.errors.InsufficientPrivilege):
                 conn.execute("DELETE FROM public.fuelops_archive_attestation_nonces")
             conn.rollback()
+
             conn.execute("SET ROLE " + self.role)
             with self.assertRaises(psycopg.errors.InsufficientPrivilege):
                 conn.execute("UPDATE public.fuelops_archive_attestation_nonces SET expires_at = clock_timestamp()")
