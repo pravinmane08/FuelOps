@@ -38,9 +38,9 @@ def run_transaction(
     """Run an operation with at most 3 fresh-connection transaction attempts.
 
     Only SQLSTATE 40P01 and 40001 are retried. Backoff uses full jitter with
-    25ms and 50ms caps. timeout_seconds bounds callback execution and retry
-    scheduling; configure a driver/server statement timeout as well to bound
-    blocking database calls and commit I/O.
+    25ms and 50ms caps. timeout_seconds bounds connection acquisition,
+    callback execution and retry scheduling; configure a driver/server
+    statement timeout as well to bound blocking database calls and commit I/O.
     The operation must reuse the same scoped idempotency key and payload across
     invocations; this helper never creates or changes either.
     """
@@ -60,6 +60,10 @@ def run_transaction(
 
         connection = connect()
         try:
+            # Connection acquisition can block too. Do not start a transaction
+            # callback after the overall budget has already expired.
+            if monotonic() >= deadline:
+                raise TimeoutError("transaction retry deadline expired")
             with connection:
                 result = operation(connection)
                 if monotonic() >= deadline:
@@ -99,5 +103,3 @@ def run_transaction(
 
     assert last_error is not None
     raise last_error
-
-
