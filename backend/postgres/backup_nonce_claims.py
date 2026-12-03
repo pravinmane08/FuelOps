@@ -38,7 +38,9 @@ class PostgresArchiveNonceClaims:
         connection = self._connect()
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"DELETE FROM {table} WHERE expires_at <= clock_timestamp()")
+                # Cleanup runs through a bounded SECURITY DEFINER function. The
+                # runtime role deliberately has no direct DELETE privilege.
+                cursor.execute("SELECT public.fuelops_cleanup_expired_archive_nonces(%s)", (500,))
                 cursor.execute(
                     f"""INSERT INTO {table} (nonce_sha256, expires_at)
                         SELECT %s, %s

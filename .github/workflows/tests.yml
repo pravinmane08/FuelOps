@@ -1,9 +1,9 @@
 name: Backend tests
 on:
   push:
-    branches: [feature/foundation, feature/shift-cash-correction-v1, feature/synthetic-backup-archive-store-v1]
+    branches: [feature/foundation, feature/shift-cash-correction-v1, feature/synthetic-backup-archive-store-v1, security/archive-nonce-least-privilege-v1]
   pull_request:
-    branches: [main, integration/fuelops-pr14-a7-base]
+    branches: [main, integration/fuelops-pr14-a7-base, feature/durable-archive-nonce-claims-v1]
 jobs:
   test:
     runs-on: ubuntu-latest
