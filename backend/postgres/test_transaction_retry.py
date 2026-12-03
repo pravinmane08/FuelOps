@@ -61,10 +61,12 @@ class TransactionRetryTests(unittest.TestCase):
 
     def test_serialization_failure_retries_but_stops_after_three_attempts(self):
         connections = []
+
         def connect():
             item = FakeConnection()
             connections.append(item)
             return item
+
         def operation(_connection):
             raise PgError("40001")
 
@@ -76,10 +78,12 @@ class TransactionRetryTests(unittest.TestCase):
 
     def test_non_retryable_sqlstate_fails_immediately(self):
         connections = []
+
         def connect():
             item = FakeConnection()
             connections.append(item)
             return item
+
         with self.assertRaises(PgError):
             run_transaction(connect, lambda _c: (_ for _ in ()).throw(PgError("23505")),
                             timeout_seconds=1, sleep=lambda _: self.fail("must not sleep"))
@@ -89,19 +93,43 @@ class TransactionRetryTests(unittest.TestCase):
     def test_deadline_prevents_sleep_and_another_attempt(self):
         now = [0.0]
         connections = []
+
         def connect():
             item = FakeConnection()
             connections.append(item)
             return item
+
         def operation(_connection):
             now[0] = 0.99
             raise PgError("40P01")
+
         with self.assertRaises(PgError):
             run_transaction(connect, operation, timeout_seconds=1,
                             monotonic=lambda: now[0],
                             random_uniform=lambda low, high: 0.025,
                             sleep=lambda _: self.fail("deadline must suppress sleep"))
         self.assertEqual(len(connections), 1)
+
+    def test_successful_callback_finishing_after_deadline_is_rolled_back(self):
+        now = [0.0]
+        connections = []
+
+        def connect():
+            item = FakeConnection()
+            connections.append(item)
+            return item
+
+        def operation(_connection):
+            now[0] = 1.01
+            return "too late"
+
+        with self.assertRaises(TimeoutError):
+            run_transaction(connect, operation, timeout_seconds=1,
+                            monotonic=lambda: now[0])
+        self.assertEqual(len(connections), 1)
+        self.assertTrue(connections[0].rolled_back)
+        self.assertFalse(connections[0].committed)
+        self.assertTrue(connections[0].closed)
 
     def test_invalid_deadline_rejected(self):
         for value in (0, -1, float("inf"), float("nan"), True):
