@@ -2,6 +2,7 @@
 
 Runs only when FUELOPS_POSTGRES_DSN points to a disposable synthetic test DB.
 """
+import hashlib
 import os
 import threading
 import unittest
@@ -64,10 +65,12 @@ class PostgresNonceConcurrencyTests(unittest.TestCase):
             results = list(pool.map(claim, stores))
 
         self.assertEqual(sorted(results), [False, True])
+        digest = hashlib.sha256(nonce.encode("ascii")).hexdigest()
         with psycopg.connect(self.dsn) as conn:
             conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
             count = conn.execute(
-                "SELECT count(*) FROM fuelops_archive_attestation_nonces"
+                "SELECT count(*) FROM fuelops_archive_attestation_nonces WHERE nonce_sha256 = %s",
+                (digest,),
             ).fetchone()[0]
         self.assertEqual(count, 1)
 
