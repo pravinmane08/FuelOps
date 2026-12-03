@@ -99,5 +99,31 @@ class AbsenceAttestationTests(unittest.TestCase):
             canonical_attestation_bytes({"bad": float("nan")})
 
 
+    def test_injected_durable_nonce_claim_is_used(self):
+        claims = []
+        def claim(nonce, *, expires_at):
+            claims.append((nonce, expires_at))
+            return True
+        authorizer = SyntheticArchiveAbsenceAttestor(
+            {"inventory-key-01": self.signer.public_key()},
+            attestation_provider=lambda reference: self.attestation,
+            clock=lambda: self.now,
+            nonce_claim=claim,
+        )
+        self.assertTrue(authorizer(self.reference)["authorized"])
+        self.assertEqual(len(claims), 1)
+        self.assertEqual(claims[0][0], self.statement["nonce"])
+        self.assertEqual(claims[0][1], self.now + timedelta(minutes=5))
+
+    def test_durable_nonce_claim_failure_fails_closed(self):
+        authorizer = SyntheticArchiveAbsenceAttestor(
+            {"inventory-key-01": self.signer.public_key()},
+            attestation_provider=lambda reference: self.attestation,
+            clock=lambda: self.now,
+            nonce_claim=lambda nonce, *, expires_at: False,
+        )
+        self.assertFalse(authorizer(self.reference)["authorized"])
+
+
 if __name__ == "__main__":
     unittest.main()

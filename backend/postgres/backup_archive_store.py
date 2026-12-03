@@ -101,7 +101,10 @@ class SyntheticBackupArchiveStore:
         if not callable(reader):
             raise ValueError("backup_archive_stream_invalid")
 
-        chunks = []
+        # Keep one mutable staging buffer. A list of chunks followed by join()
+        # temporarily retains both the chunks and a second full-size payload,
+        # exceeding the reservation's one-artifact memory budget.
+        payload = bytearray()
         size = 0
         try:
             while True:
@@ -116,7 +119,7 @@ class SyntheticBackupArchiveStore:
                     break
                 if len(chunk) > self.max_artifact_bytes - size:
                     raise BackupIntegrityError("backup_archive_size_limit_exceeded")
-                chunks.append(chunk)
+                payload.extend(chunk)
                 size += len(chunk)
         except BackupIntegrityError:
             raise
@@ -125,7 +128,7 @@ class SyntheticBackupArchiveStore:
 
         if size == 0:
             raise BackupIntegrityError("backup_archive_empty")
-        return b"".join(chunks)
+        return payload
 
     @staticmethod
     def _validate_catalog_reference(reference, *, backup_id, key_id, digest):
