@@ -22,8 +22,8 @@ BEGIN
         FROM public.fuelops_archive_attestation_nonces
         WHERE expires_at <= clock_timestamp()
         ORDER BY expires_at, nonce_sha256
-        FOR UPDATE SKIP LOCKED
         LIMIT p_batch_size
+        FOR UPDATE SKIP LOCKED
     )
     DELETE FROM public.fuelops_archive_attestation_nonces AS nonce
     USING expired
