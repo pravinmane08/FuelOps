@@ -189,6 +189,11 @@ class BackupArchiveStoreTests(unittest.TestCase):
         self.assertTrue(self.store.has_archive(BACKUP_ONE))
         self.assertEqual(self.store.inventory_snapshot()[0]["backup_id"], BACKUP_ONE)
 
+    def test_bounded_reader_uses_one_mutable_staging_buffer(self):
+        payload = self.store._read_bounded(io.BytesIO(PAYLOAD_ONE))
+        self.assertIsInstance(payload, bytearray)
+        self.assertEqual(payload, PAYLOAD_ONE)
+
     def test_stream_is_not_closed_and_non_binary_reads_fail_closed(self):
         stream = io.BytesIO(PAYLOAD_ONE)
         self.store.put_archive(
