@@ -39,7 +39,7 @@ class SyntheticArchiveAbsenceAttestor:
     trusted inventory operation remain external responsibilities.
     """
 
-    def __init__(self, trusted_public_keys, *, attestation_provider, clock, max_age=timedelta(minutes=5)):
+    def __init__(self, trusted_public_keys, *, attestation_provider, clock, max_age=timedelta(minutes=5), nonce_claim=None):
         if type(trusted_public_keys) is not dict or not trusted_public_keys:
             raise ValueError("archive_absence_trust_set_required")
         if not callable(attestation_provider):
@@ -56,7 +56,10 @@ class SyntheticArchiveAbsenceAttestor:
         self._keys = normalized
         self._provider = attestation_provider
         self._clock = clock
+        if nonce_claim is not None and not callable(nonce_claim):
+            raise ValueError("archive_absence_nonce_claim_invalid")
         self._max_age = max_age
+        self._nonce_claim = nonce_claim
         self._used_nonces = set()
         self._lock = threading.Lock()
 
@@ -120,8 +123,16 @@ class SyntheticArchiveAbsenceAttestor:
                 return {"authorized": False, "reason_code": "not_authorized"}
         except (TypeError, ValueError):
             return {"authorized": False, "reason_code": "not_authorized"}
-        with self._lock:
-            if nonce in self._used_nonces:
+        if self._nonce_claim is not None:
+            try:
+                claimed = self._nonce_claim(nonce, expires_at=timestamp.astimezone(timezone.utc) + self._max_age)
+            except Exception:
                 return {"authorized": False, "reason_code": "not_authorized"}
-            self._used_nonces.add(nonce)
+            if claimed is not True:
+                return {"authorized": False, "reason_code": "not_authorized"}
+        else:
+            with self._lock:
+                if nonce in self._used_nonces:
+                    return {"authorized": False, "reason_code": "not_authorized"}
+                self._used_nonces.add(nonce)
         return {"authorized": True, "reason_code": "archive_absent"}
