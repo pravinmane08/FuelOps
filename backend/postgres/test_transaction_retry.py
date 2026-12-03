@@ -137,6 +137,17 @@ class TransactionRetryTests(unittest.TestCase):
                 run_transaction(lambda: FakeConnection(), lambda _c: None,
                                 timeout_seconds=value)
 
+    def test_non_finite_or_invalid_jitter_is_rejected(self):
+        for value in (float("nan"), float("inf"), -float("inf"), True, -0.001, 0.026):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                run_transaction(
+                    lambda: FakeConnection(),
+                    lambda _c: (_ for _ in ()).throw(PgError("40P01")),
+                    timeout_seconds=1,
+                    random_uniform=lambda _low, _high: value,
+                    sleep=lambda _delay: None,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
