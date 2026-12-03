@@ -98,10 +98,11 @@ transaction before retry logic runs. It closes each connection best-effort.
 
 The helper accepts injected monotonic clock, sleep and full-jitter source so
 the deadline, 25ms/50ms caps and retry ceiling are deterministic in tests.
-A late successful callback raises inside the transaction context and rolls
-back. The helper cannot interrupt a blocked driver call or guarantee that
-commit I/O itself finishes before the deadline; production callers must also
-configure driver/server statement and connection timeouts. Only SQLSTATE
+A connection factory that returns after the deadline is closed without
+starting the callback. A late successful callback raises inside the transaction
+context and rolls back. The helper cannot interrupt a blocked driver call or
+guarantee that commit I/O itself finishes before the deadline; production
+callers must also configure driver/server statement and connection timeouts. Only SQLSTATE
 40P01 and 40001 are retried. The operation callback is responsible for
 reusing the same scoped idempotency key and byte-for-byte equivalent
 command inputs. The helper does not retry ambiguous commits: callers must
