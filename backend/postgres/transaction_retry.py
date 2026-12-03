@@ -7,6 +7,7 @@ the caller must resolve them by looking up the original idempotency key.
 """
 from __future__ import annotations
 
+import math
 import random
 import time
 from collections.abc import Callable
@@ -45,7 +46,7 @@ def run_transaction(
     """
     if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)):
         raise ValueError("timeout_seconds must be a positive finite number")
-    if timeout_seconds <= 0 or timeout_seconds == float("inf") or timeout_seconds != timeout_seconds:
+    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("timeout_seconds must be a positive finite number")
 
     deadline = monotonic() + float(timeout_seconds)
@@ -59,9 +60,6 @@ def run_transaction(
 
         connection = connect()
         try:
-            # Check inside the transaction context: a callback that finishes
-            # after the deadline raises here, forcing the context to roll back
-            # rather than committing a late successful result.
             with connection:
                 result = operation(connection)
                 if monotonic() >= deadline:
@@ -85,7 +83,13 @@ def run_transaction(
             assert last_error is not None
             raise last_error
         delay = random_uniform(0.0, cap)
-        if not isinstance(delay, (int, float)) or delay < 0 or delay > cap:
+        if (
+            isinstance(delay, bool)
+            or not isinstance(delay, (int, float))
+            or not math.isfinite(delay)
+            or delay < 0
+            or delay > cap
+        ):
             raise ValueError("random_uniform returned a value outside its bounds")
         if delay >= remaining:
             assert last_error is not None
@@ -95,3 +99,5 @@ def run_transaction(
 
     assert last_error is not None
     raise last_error
+
+
