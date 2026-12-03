@@ -131,6 +131,29 @@ class TransactionRetryTests(unittest.TestCase):
         self.assertFalse(connections[0].committed)
         self.assertTrue(connections[0].closed)
 
+    def test_connection_acquisition_finishing_after_deadline_skips_callback(self):
+        now = [0.0]
+        connections = []
+        calls = []
+
+        def connect():
+            now[0] = 1.01
+            item = FakeConnection()
+            connections.append(item)
+            return item
+
+        def operation(_connection):
+            calls.append("operation")
+            return "must not run"
+
+        with self.assertRaises(TimeoutError):
+            run_transaction(connect, operation, timeout_seconds=1,
+                            monotonic=lambda: now[0])
+        self.assertEqual(calls, [])
+        self.assertEqual(len(connections), 1)
+        self.assertFalse(connections[0].committed)
+        self.assertTrue(connections[0].closed)
+
     def test_invalid_deadline_rejected(self):
         for value in (0, -1, float("inf"), float("nan"), True):
             with self.subTest(value=value), self.assertRaises(ValueError):
