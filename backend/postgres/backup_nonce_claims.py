@@ -9,6 +9,7 @@ import re
 from datetime import datetime, timezone
 
 _NONCE = re.compile(r"^[A-Za-z0-9_-]{22,86}$")
+_CLEANUP_BATCH_SIZE = 500
 
 
 class PostgresArchiveNonceClaims:
@@ -25,9 +26,10 @@ class PostgresArchiveNonceClaims:
     def claim(self, nonce, *, expires_at):
         """Return True once; False for replay or an already-expired claim.
 
-        PostgreSQL time is authoritative for both cleanup and the insert guard.
-        The guard matters when the caller's clock is behind the database clock:
-        an expired row must never be deleted and immediately reinserted.
+        PostgreSQL time is authoritative for cleanup and the insert guard.
+        Cleanup is deliberately bounded and uses SKIP LOCKED so a claim does
+        not turn into an unbounded table delete or wait behind another worker's
+        cleanup batch. Subsequent claims drain additional expired rows.
         """
         if not isinstance(nonce, str) or not _NONCE.fullmatch(nonce):
             return False
@@ -38,7 +40,18 @@ class PostgresArchiveNonceClaims:
         connection = self._connect()
         try:
             with connection.cursor() as cursor:
-                cursor.execute(f"DELETE FROM {table} WHERE expires_at <= clock_timestamp()")
+                cursor.execute(
+                    f"""WITH expired AS (
+                            SELECT nonce_sha256 FROM {table}
+                            WHERE expires_at <= clock_timestamp()
+                            ORDER BY expires_at
+                            LIMIT {_CLEANUP_BATCH_SIZE}
+                            FOR UPDATE SKIP LOCKED
+                        )
+                        DELETE FROM {table} AS claims
+                        USING expired
+                        WHERE claims.nonce_sha256 = expired.nonce_sha256"""
+                )
                 cursor.execute(
                     f"""INSERT INTO {table} (nonce_sha256, expires_at)
                         SELECT %s, %s
