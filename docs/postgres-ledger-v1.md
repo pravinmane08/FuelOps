@@ -103,7 +103,7 @@ reconnect and query the original idempotency key before any resubmission.
 
 Run the focused contract tests from the repository root:
 
-    python -m unittest postgres.test_transaction_retry -v
+    python -m unittest discover -s backend -p 'test_transaction_retry.py' -v
 
 These tests use fake connections and synthetic SQLSTATE exceptions only.
 The helper is not wired into a production write path; production adoption
