@@ -85,3 +85,26 @@ SQLSTATE allowlist, stable idempotency key, deadline handling, and no retry
 for business-rule failures. This policy is a reference contract, not a
 production driver implementation; production adoption still requires
 load testing and operational review.
+
+## Retry helper implementation — synthetic reference
+
+The driver-independent helper in backend/postgres/transaction_retry.py
+implements the bounded policy above. It obtains a fresh connection for every
+attempt and executes the complete callback inside that connection's
+transaction context; an exception therefore exits and rolls back the whole
+transaction before retry logic runs. It closes each connection best-effort.
+
+The helper accepts injected monotonic clock, sleep and full-jitter source so
+the deadline, 25ms/50ms caps and retry ceiling are deterministic in tests.
+Only SQLSTATE 40P01 and 40001 are retried. The operation callback is responsible
+for reusing the same scoped idempotency key and byte-for-byte equivalent
+command inputs. The helper does not retry ambiguous commits: callers must
+reconnect and query the original idempotency key before any resubmission.
+
+Run the focused contract tests from the repository root:
+
+    python -m unittest postgres.test_transaction_retry -v
+
+These tests use fake connections and synthetic SQLSTATE exceptions only.
+The helper is not wired into a production write path; production adoption
+still requires integration review, load testing and operational approval.
