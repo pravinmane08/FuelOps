@@ -114,3 +114,23 @@ Run the focused contract tests from the repository root:
 These tests use fake connections and synthetic SQLSTATE exceptions only.
 The helper is not wired into a production write path; production adoption
 still requires integration review, load testing and operational approval.
+
+
+## Ambiguous commit resolution helper — synthetic reference
+
+`backend/postgres/ambiguous_commit.py` provides a deliberately fail-closed
+resolution primitive. The caller supplies a lookup that queries the
+authoritative database with the original tenant/station-scoped idempotency
+key. If a committed result exists, it is returned. If no result is visible,
+the helper raises `AmbiguousCommitUnresolved`; it never resubmits the command
+or generates a replacement key. Callers must reconcile transaction outcome
+and repeat the lookup under an explicit recovery policy before considering
+any resubmission. The included tests use synthetic lookup results only.
+
+Run its focused tests from the repository root:
+
+    PYTHONPATH=backend python -m unittest discover -s backend -p 'test_ambiguous_commit.py' -v
+
+This is not yet integrated with the ledger write boundary or a real
+idempotency table. That integration requires PostgreSQL-backed verification
+of the unique scoped key and stored command result before production use.
