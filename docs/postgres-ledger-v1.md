@@ -54,3 +54,34 @@ Without `FUELOPS_POSTGRES_DSN`, PostgreSQL tests are skipped; SQLite, web
 and mobile tests remain independent. No real station data or production
 credentials are used. Native API integration, PostgreSQL deployment,
 operational logging, security review and UAT remain outstanding.
+
+## Transaction retry contract — synthetic reference
+
+A transaction that fails after acquiring the station row lock must be treated
+as aborted. The caller must roll back the entire transaction before retrying;
+it must never retry only the failed statement or continue using the failed
+connection transaction.
+
+The reference retry policy is:
+
+- Retry only PostgreSQL SQLSTATE `40P01` (deadlock detected) and
+  `40001` (serialization failure).
+- Use at most three total attempts (the initial attempt plus two retries).
+- Apply bounded exponential backoff with full jitter: random delay in
+  `[0, 25 ms]` before attempt 2 and `[0, 50 ms]` before attempt 3.
+- Keep all attempts under a caller-supplied overall deadline; if the deadline
+  would be exceeded, return a retryable failure instead of sleeping.
+- Do not automatically retry constraint violations, business-rule errors,
+  connection/authentication failures, or unknown SQLSTATE values.
+- Reuse the same tenant/station-scoped idempotency key and identical command
+  payload on every attempt. Never generate a new key during retry.
+- Resolve an ambiguous commit by reconnecting and looking up the original
+  idempotency key before deciding whether to resubmit. Do not blindly replay
+  a command with a new key.
+
+Backoff randomness and sleeping must be injected in tests. Synthetic tests
+must prove the attempt ceiling, full rollback between attempts, retryable
+SQLSTATE allowlist, stable idempotency key, deadline handling, and no retry
+for business-rule failures. This policy is a reference contract, not a
+production driver implementation; production adoption still requires
+load testing and operational review.
