@@ -1,4 +1,4 @@
-"""Real PostgreSQL concurrency contract for durable archive nonce claims.
+"""Real PostgreSQL concurrency and bounded-cleanup contracts for synthetic nonce claims.
 
 Runs only when FUELOPS_POSTGRES_DSN points to a disposable synthetic test DB.
 """
@@ -79,6 +79,24 @@ class PostgresNonceConcurrencyTests(unittest.TestCase):
         expiry = datetime.now(timezone.utc) + timedelta(minutes=5)
         self.assertTrue(self.store().claim(nonce, expires_at=expiry))
         self.assertFalse(self.store().claim(nonce, expires_at=expiry))
+
+    def test_expiry_cleanup_processes_at_most_one_batch(self):
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
+            conn.execute(
+                """INSERT INTO fuelops_archive_attestation_nonces (nonce_sha256, expires_at)
+                   SELECT md5('synthetic-expired-' || n::text),
+                          clock_timestamp() - interval '1 minute'
+                   FROM generate_series(1, 505) AS n"""
+            )
+        expiry = datetime.now(timezone.utc) + timedelta(minutes=5)
+        self.assertTrue(self.store().claim("synthetic_cleanup_nonce_123456789", expires_at=expiry))
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
+            remaining = conn.execute(
+                "SELECT count(*) FROM fuelops_archive_attestation_nonces WHERE expires_at <= clock_timestamp()"
+            ).fetchone()[0]
+        self.assertEqual(remaining, 5)
 
 
 if __name__ == "__main__":
