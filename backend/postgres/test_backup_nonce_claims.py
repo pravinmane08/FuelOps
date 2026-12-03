@@ -15,8 +15,11 @@ class Cursor:
     def execute(self, sql, params=None):
         self.connection.statements.append((sql, params))
         if sql.lstrip().startswith("INSERT"):
-            digest = params[0]
-            if digest not in self.connection.claimed:
+            self.connection.insert_sql = sql
+            digest, expires_at, guard_expiry = params
+            if guard_expiry <= self.connection.now:
+                self.result = None
+            elif digest not in self.connection.claimed:
                 self.connection.claimed.add(digest)
                 self.result = (digest,)
             else:
@@ -27,7 +30,9 @@ class Cursor:
 class Connection:
     def __init__(self, claimed):
         self.claimed = claimed
+        self.now = datetime(2026, 12, 3, tzinfo=timezone.utc)
         self.statements = []
+        self.insert_sql = ""
         self.commits = 0
         self.rollbacks = 0
         self.closed = False
@@ -61,6 +66,14 @@ class NonceClaimTests(unittest.TestCase):
         sql, params = next(x for x in self.connections[0].statements if x[0].lstrip().startswith("INSERT"))
         self.assertEqual(params[0], hashlib.sha256(nonce.encode()).hexdigest())
         self.assertNotIn(nonce, repr(self.connections[0].statements))
+
+    def test_expired_nonce_is_not_reinserted_after_cleanup(self):
+        expired = datetime(2026, 12, 2, tzinfo=timezone.utc)
+        self.assertFalse(self.store.claim("synthetic_nonce_1234567890", expires_at=expired))
+        insert = self.connections[0].insert_sql
+        self.assertIn("WHERE %s > clock_timestamp()", insert)
+        self.assertEqual(self.connections[0].commits, 1)
+        self.assertEqual(self.claimed, set())
 
     def test_rejects_invalid_nonce_and_naive_expiry(self):
         self.assertFalse(self.store.claim("bad", expires_at=self.expiry))
