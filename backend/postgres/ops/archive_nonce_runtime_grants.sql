@@ -1,5 +1,5 @@
 -- Least-privilege grants for the synthetic archive-attestation nonce adapter.
--- Run as the schema/table owner using psql after migration 0019.
+-- Run as the function/table owner after migrations 0019 and 0020.
 -- Supply an existing, dedicated, non-owner application role:
 --   psql -v app_role=fuelops_nonce_runtime -f backend/postgres/ops/archive_nonce_runtime_grants.sql
 -- This script intentionally does not create roles or change login/password policy.
@@ -10,14 +10,18 @@
 \endif
 
 REVOKE ALL PRIVILEGES
-ON TABLE fuelops_archive_attestation_nonces
+ON TABLE public.fuelops_archive_attestation_nonces
 FROM PUBLIC;
 
--- The adapter needs expiry reads, expired-row deletion, digest/expiry inserts,
--- and RETURNING of the inserted digest. It receives no UPDATE, TRUNCATE,
--- REFERENCES, TRIGGER, or ownership rights.
-GRANT SELECT (nonce_sha256, expires_at),
-      INSERT (nonce_sha256, expires_at),
-      DELETE (expires_at)
-ON TABLE fuelops_archive_attestation_nonces
+REVOKE ALL
+ON FUNCTION public.fuelops_cleanup_expired_archive_nonces(integer)
+FROM PUBLIC;
+
+GRANT USAGE ON SCHEMA public TO :"app_role";
+GRANT SELECT (nonce_sha256),
+      INSERT (nonce_sha256, expires_at)
+ON TABLE public.fuelops_archive_attestation_nonces
+TO :"app_role";
+GRANT EXECUTE
+ON FUNCTION public.fuelops_cleanup_expired_archive_nonces(integer)
 TO :"app_role";
