@@ -23,7 +23,7 @@ class ArchiveNonceRuntimeGrantIntegrationTests(unittest.TestCase):
             conn.execute((root / "migrations/0019_archive_attestation_nonces.sql").read_text())
             conn.execute((root / "migrations/0020_archive_nonce_cleanup_function.sql").read_text())
             grant_sql = (root / "ops/archive_nonce_runtime_grants.sql").read_text()
-            grant_sql = "\\n".join(line for line in grant_sql.splitlines() if not line.lstrip().startswith("\\\\"))
+            grant_sql = "\n".join(line for line in grant_sql.splitlines() if not line.lstrip().startswith("\\"))
             grant_sql = grant_sql.replace(':"app_role"', '"' + cls.role + '"')
             conn.execute(grant_sql)
             conn.execute("DELETE FROM public.fuelops_archive_attestation_nonces")
