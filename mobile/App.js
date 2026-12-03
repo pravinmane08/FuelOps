@@ -3,6 +3,7 @@ import { SafeAreaView, ScrollView, StatusBar, StyleSheet, Text, View, Pressable 
 import { fixture } from "../web/synthetic-data.mjs";
 import { formatLitres, formatRupees } from "../web/model.mjs";
 import { initialSelection, selectProduct, selectShift, selectStation, viewFor } from "./selection.mjs";
+import ReadPreview from "./ReadPreview.js";
 
 function Choices({ title, items, selected, onSelect }) {
   return (
@@ -39,12 +40,15 @@ function Fact({ label, value }) {
 }
 
 export default function App() {
+  const [showReadPreview, setShowReadPreview] = useState(false);
   const [selection, setSelection] = useState(() => {
     try { return initialSelection(fixture); } catch { return null; }
   });
   const view = useMemo(() => {
     try { return viewFor(fixture, selection); } catch { return null; }
   }, [selection]);
+
+  if (showReadPreview) return <ReadPreview onClose={() => setShowReadPreview(false)} />;
 
   if (!view) {
     return (
@@ -69,6 +73,10 @@ export default function App() {
           <Text style={styles.eyebrow}>FUELOPS / MOBILE REFERENCE</Text>
           <Text style={styles.heroTitle}>Station dashboard</Text>
           <Text style={styles.heroText}>SYNTHETIC DATA · READ ONLY</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Open synthetic read preview"
+            onPress={() => setShowReadPreview(true)} style={styles.choice}>
+            <Text style={styles.choiceTextActive}>Open synthetic read preview</Text>
+          </Pressable>
         </View>
         <View style={styles.section}>
           <Text style={styles.heading}>Review scope</Text>
