@@ -11,3 +11,12 @@
 - Nonce rows are retained until their attestation expiry; cleanup occurs during subsequent claims. Operational cleanup/monitoring and database privilege policy require separate review.
 
 This is a schema and adapter contract tested with synthetic fixtures. It does not configure a production database, credentials, connection pool or migration rollout. Production adoption requires reviewed migration ordering, least-privilege table access, availability policy and PostgreSQL integration tests against the intended deployment topology.
+
+
+## Review hardening
+
+- The nonce insert is conditional on `expires_at > clock_timestamp()`, using PostgreSQL time as the authority. This prevents a caller clock that lags the database from deleting an expired claim and immediately recreating it.
+- Archive staging uses one mutable `bytearray` buffer rather than retaining a list of chunks and allocating a second full-size joined payload. The reserved artifact budget therefore covers the sole in-flight payload buffer; the public retrieval result may still allocate a caller-owned copy.
+- Synthetic regression tests cover already-expired claims and the single-buffer staging contract.
+
+These changes address the two P2 review findings on PR #16. They do not replace real PostgreSQL concurrency tests or a production storage adapter.
