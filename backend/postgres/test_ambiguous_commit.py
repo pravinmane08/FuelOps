@@ -15,6 +15,17 @@ class AmbiguousCommitResolutionTests(unittest.TestCase):
         self.assertEqual(result, {"movement_id": "synthetic-001"})
         self.assertEqual(calls, ["lookup"])
 
+    def test_lookup_failure_propagates_without_replay(self):
+        calls = []
+
+        def lookup():
+            calls.append("lookup")
+            raise RuntimeError("synthetic database unavailable")
+
+        with self.assertRaisesRegex(RuntimeError, "synthetic database unavailable"):
+            resolve_ambiguous_commit(lookup)
+        self.assertEqual(calls, ["lookup"])
+
     def test_missing_result_fails_closed_without_replay(self):
         calls = []
 
