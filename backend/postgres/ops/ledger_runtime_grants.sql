@@ -15,7 +15,9 @@
 \endif
 
 BEGIN;
-REVOKE ALL ON SCHEMA :"schema_name" FROM PUBLIC;
+REVOKE ALL ON ALL TABLES IN SCHEMA :"schema_name" FROM :"runtime_role";
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA :"schema_name" FROM :"runtime_role";
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA :"schema_name" FROM :"runtime_role";
 GRANT USAGE ON SCHEMA :"schema_name" TO :"runtime_role";
 
 -- Read and append business facts. No UPDATE, DELETE, TRUNCATE, REFERENCES,
