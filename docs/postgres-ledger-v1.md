@@ -69,8 +69,10 @@ The reference retry policy is:
 - Use at most three total attempts (the initial attempt plus two retries).
 - Apply bounded exponential backoff with full jitter: random delay in
   `[0, 25 ms]` before attempt 2 and `[0, 50 ms]` before attempt 3.
-- Keep all attempts under a caller-supplied overall deadline; if the deadline
-  would be exceeded, return a retryable failure instead of sleeping.
+- Keep callback execution and retry scheduling under a caller-supplied
+  monotonic deadline. A callback that returns after the deadline is rolled
+  back rather than committed. Configure a driver/server statement timeout as
+  well to bound blocking database calls and commit I/O.
 - Do not automatically retry constraint violations, business-rule errors,
   connection/authentication failures, or unknown SQLSTATE values.
 - Reuse the same tenant/station-scoped idempotency key and identical command
@@ -85,3 +87,51 @@ SQLSTATE allowlist, stable idempotency key, deadline handling, and no retry
 for business-rule failures. This policy is a reference contract, not a
 production driver implementation; production adoption still requires
 load testing and operational review.
+
+## Retry helper implementation — synthetic reference
+
+The driver-independent helper in `backend/postgres/transaction_retry.py`
+implements the bounded policy above. It obtains a fresh connection for every
+attempt and executes the complete callback inside that connection's
+transaction context; an exception therefore exits and rolls back the whole
+transaction before retry logic runs. It closes each connection best-effort.
+
+The helper accepts injected monotonic clock, sleep and full-jitter source so
+the deadline, 25ms/50ms caps and retry ceiling are deterministic in tests.
+A connection factory that returns after the deadline is closed without
+starting the callback. A late successful callback raises inside the transaction
+context and rolls back. The helper cannot interrupt a blocked driver call or
+guarantee that commit I/O itself finishes before the deadline; production
+callers must also configure driver/server statement and connection timeouts. Only SQLSTATE
+40P01 and 40001 are retried. The operation callback is responsible for
+reusing the same scoped idempotency key and byte-for-byte equivalent
+command inputs. The helper does not retry ambiguous commits: callers must
+reconnect and query the original idempotency key before any resubmission.
+
+Run the focused contract tests from the repository root:
+
+    PYTHONPATH=backend python -m unittest discover -s backend -p 'test_transaction_retry.py' -v
+
+These tests use fake connections and synthetic SQLSTATE exceptions only.
+The helper is not wired into a production write path; production adoption
+still requires integration review, load testing and operational approval.
+
+
+## Ambiguous commit resolution helper — synthetic reference
+
+`backend/postgres/ambiguous_commit.py` provides a deliberately fail-closed
+resolution primitive. The caller supplies a lookup that queries the
+authoritative database with the original tenant/station-scoped idempotency
+key. If a committed result exists, it is returned. If no result is visible,
+the helper raises `AmbiguousCommitUnresolved`; it never resubmits the command
+or generates a replacement key. Callers must reconcile transaction outcome
+and repeat the lookup under an explicit recovery policy before considering
+any resubmission. The included tests use synthetic lookup results only.
+
+Run its focused tests from the repository root:
+
+    PYTHONPATH=backend python -m unittest discover -s backend -p 'test_ambiguous_commit.py' -v
+
+This is not yet integrated with the ledger write boundary or a real
+idempotency table. That integration requires PostgreSQL-backed verification
+of the unique scoped key and stored command result before production use.
