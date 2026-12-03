@@ -43,3 +43,8 @@ footer { max-width: 1080px; margin: 1.5rem auto; padding: 0 1.25rem; color: var(
   .masthead { align-items: flex-start; flex-direction: column; }
   .selectors, .cards, .facts { grid-template-columns: 1fr; }
 }
+
+input { width: 100%; padding: .65rem; border: 1px solid #9eafc0; border-radius: 6px; color: var(--ink); background: white; font: inherit; }
+button { margin-top: 1rem; padding: .65rem 1rem; border: 1px solid var(--accent); border-radius: 6px; background: var(--accent); color: white; font: inherit; cursor: pointer; }
+button:disabled { opacity: .55; cursor: not-allowed; }
+.page-controls { display: flex; flex-wrap: wrap; gap: .75rem; }
