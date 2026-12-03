@@ -75,6 +75,13 @@ class NonceClaimTests(unittest.TestCase):
         self.assertEqual(self.connections[0].commits, 1)
         self.assertEqual(self.claimed, set())
 
+    def test_cleanup_uses_bounded_security_definer_function(self):
+        self.store.claim("synthetic_nonce_1234567890", expires_at=self.expiry)
+        sql, params = self.connections[0].statements[0]
+        self.assertIn("fuelops_cleanup_expired_archive_nonces", sql)
+        self.assertEqual(params, (500,))
+        self.assertNotIn("DELETE FROM", sql.upper())
+
     def test_rejects_invalid_nonce_and_naive_expiry(self):
         self.assertFalse(self.store.claim("bad", expires_at=self.expiry))
         self.assertFalse(self.store.claim("synthetic_nonce_1234567890",
