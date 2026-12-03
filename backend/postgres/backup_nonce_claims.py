@@ -6,7 +6,7 @@ network connection or stores the raw nonce.
 """
 import hashlib
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 _NONCE = re.compile(r"^[A-Za-z0-9_-]{22,86}$")
 
@@ -23,7 +23,12 @@ class PostgresArchiveNonceClaims:
         self._table = table
 
     def claim(self, nonce, *, expires_at):
-        """Return True once; False for replay. DB time controls expiry cleanup."""
+        """Return True once; False for replay or an already-expired claim.
+
+        PostgreSQL time is authoritative for both cleanup and the insert guard.
+        The guard matters when the caller's clock is behind the database clock:
+        an expired row must never be deleted and immediately reinserted.
+        """
         if not isinstance(nonce, str) or not _NONCE.fullmatch(nonce):
             return False
         if not isinstance(expires_at, datetime) or expires_at.tzinfo is None:
@@ -36,10 +41,12 @@ class PostgresArchiveNonceClaims:
                 cursor.execute(f"DELETE FROM {table} WHERE expires_at <= clock_timestamp()")
                 cursor.execute(
                     f"""INSERT INTO {table} (nonce_sha256, expires_at)
-                        VALUES (%s, %s)
+                        SELECT %s, %s
+                        WHERE %s > clock_timestamp()
                         ON CONFLICT (nonce_sha256) DO NOTHING
                         RETURNING nonce_sha256""",
-                    (digest, expires_at.astimezone(timezone.utc)),
+                    (digest, expires_at.astimezone(timezone.utc),
+                     expires_at.astimezone(timezone.utc)),
                 )
                 claimed = cursor.fetchone() is not None
             connection.commit()
