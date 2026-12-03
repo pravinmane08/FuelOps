@@ -37,7 +37,9 @@ def run_transaction(
     """Run an operation with at most 3 fresh-connection transaction attempts.
 
     Only SQLSTATE 40P01 and 40001 are retried. Backoff uses full jitter with
-    25ms and 50ms caps. timeout_seconds bounds the complete retry window.
+    25ms and 50ms caps. timeout_seconds bounds callback execution and retry
+    scheduling; configure a driver/server statement timeout as well to bound
+    blocking database calls and commit I/O.
     The operation must reuse the same scoped idempotency key and payload across
     invocations; this helper never creates or changes either.
     """
@@ -57,10 +59,14 @@ def run_transaction(
 
         connection = connect()
         try:
-            # The context manager commits on success and rolls back the whole
-            # transaction on exception before retry control is reached.
+            # Check inside the transaction context: a callback that finishes
+            # after the deadline raises here, forcing the context to roll back
+            # rather than committing a late successful result.
             with connection:
-                return operation(connection)
+                result = operation(connection)
+                if monotonic() >= deadline:
+                    raise TimeoutError("transaction retry deadline expired")
+                return result
         except Exception as error:
             last_error = error
             if _sqlstate(error) not in RETRYABLE_SQLSTATES or attempt == MAX_ATTEMPTS:
