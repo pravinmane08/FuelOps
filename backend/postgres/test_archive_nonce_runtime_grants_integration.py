@@ -1,4 +1,4 @@
-"""Disposable PostgreSQL check for the actual archive nonce runtime grants."""
+-- Disposable PostgreSQL check for the actual archive nonce runtime grants.
 import os
 import unittest
 from pathlib import Path
