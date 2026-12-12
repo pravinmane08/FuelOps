@@ -16,8 +16,9 @@ class Cursor:
 
     def execute(self, sql, params=None):
         self.connection.statements.append((sql, params))
-        if "WITH expired AS" in sql:
+        if "fuelops_cleanup_expired_archive_nonces" in sql:
             self.connection.cleanup_sql = sql
+            self.connection.cleanup_params = params
         if "INSERT INTO" in sql:
             self.connection.insert_sql = sql
             digest, expires_at, guard_expiry = params
@@ -39,6 +40,7 @@ class Connection:
         self.statements = []
         self.insert_sql = ""
         self.cleanup_sql = ""
+        self.cleanup_params = None
         self.commits = 0
         self.rollbacks = 0
         self.closed = False
@@ -85,12 +87,12 @@ class NonceClaimTests(unittest.TestCase):
         self.assertEqual(connection.commits, 1)
         self.assertEqual(self.claimed, set())
 
-    def test_expiry_cleanup_is_bounded_and_nonblocking(self):
+    def test_cleanup_uses_bounded_security_definer_function(self):
         self.store.claim("synthetic_nonce_1234567890", expires_at=self.expiry)
-        cleanup = self.connections[0].cleanup_sql
-        self.assertIn("LIMIT 500", cleanup)
-        self.assertIn("FOR UPDATE SKIP LOCKED", cleanup)
-        self.assertIn("ORDER BY expires_at", cleanup)
+        connection = self.connections[0]
+        self.assertIn("fuelops_cleanup_expired_archive_nonces", connection.cleanup_sql)
+        self.assertEqual(connection.cleanup_params, (500,))
+        self.assertNotIn("DELETE FROM", connection.cleanup_sql.upper())
 
     def test_rejects_invalid_nonce_and_naive_expiry(self):
         self.assertFalse(self.store.claim("bad", expires_at=self.expiry))
